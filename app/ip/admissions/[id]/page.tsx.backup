@@ -1,0 +1,1297 @@
+'use client';
+import { Suspense } from 'react';
+
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { format } from 'date-fns';
+import {
+  Clipboard, Activity, Pill, Stethoscope, FileText,
+  CheckCircle, ArrowLeft, RefreshCw, Building, Bed, Receipt,
+  User, Calendar, Phone, AlertTriangle, Plus,
+  Heart, Zap, XCircle, Clock, Scissors, FileCheck, ShieldCheck, ShieldAlert,
+  MessageSquare, FileSpreadsheet, Printer, ChevronRight, ChevronLeft, ChevronDown, Baby, AlertCircle,
+  Layers, MoreHorizontal
+} from 'lucide-react';
+import { formatCurrency } from '@/lib/utils/format';
+import OverviewTab from './components/OverviewTab';
+import VitalsTab from './components/VitalsTab';
+import TreatmentTab from './components/TreatmentTab';
+import NotesTab from './components/NotesTab';
+import DoctorNotesTab from './components/DoctorNotesTab';
+import SurgicalNotesTab from './components/SurgicalNotesTab';
+import DischargeTab from './components/DischargeTab';
+import DiagnosticsTab from './components/DiagnosticsTab';
+import BillingTab from './components/BillingTab';
+import ConsentTab from './components/ConsentTab';
+import RiskAssessmentTab from './components/RiskAssessmentTab';
+import ClinicalAuditTab from './components/ClinicalAuditTab';
+import StandardFormsWorkspaceTab from './components/StandardFormsWorkspaceTab';
+import StandardHeader from "@/app/components/StandardHeader";
+import StandardFormPrintModal from "@/app/components/reports/StandardFormPrintModal";
+import NewBornCaseSheetModal from "@/app/components/pediatrics/NewBornCaseSheetModal";
+import { printStandardHospitalForm } from "@/lib/reports/form-generator";
+import { hmsStore } from '@/lib/services/store.service';
+import { toast } from 'sonner';
+
+export type TabCategory = 'ALL' | 'CLINICAL' | 'NURSING' | 'MONITORING' | 'ADMIN';
+
+interface TabItem {
+  id: string;
+  label: string;
+  shortLabel?: string;
+  icon?: any;
+  tag?: string;
+  category: 'CLINICAL' | 'NURSING' | 'MONITORING' | 'ADMIN';
+  description?: string;
+}
+
+const IP_TABS: TabItem[] = [
+  { id: 'overview', label: 'Summary', shortLabel: 'Summary', icon: Clipboard, category: 'CLINICAL' },
+
+  // ── Clinical & Doctor Examination ──
+  { id: 'form-RH006', label: 'RH/006 IP Initial Exam', shortLabel: 'IP Initial Exam', icon: Stethoscope, tag: 'DR', category: 'CLINICAL' },
+  { id: 'form-RH007', label: 'RH/007 Doctor Progress Notes', shortLabel: 'Doctor Progress', icon: Stethoscope, tag: 'DR', category: 'CLINICAL' },
+  { id: 'surgical-notes', label: 'Surgical Notes', shortLabel: 'Surgical (OT)', icon: Scissors, tag: 'OT', category: 'CLINICAL' },
+
+  // ── Inpatient Nursing & Medication Administration ──
+  { id: 'form-RH008', label: 'RH/008 Nurse Initial Assessment', shortLabel: 'Nurse Initial', icon: FileText, tag: 'NURSE', category: 'NURSING' },
+  { id: 'form-RH009', label: 'RH/009 Nurses Notes (24/7)', shortLabel: 'Nurses Notes', icon: FileText, tag: 'NURSE', category: 'NURSING' },
+  { id: 'form-RH012', label: 'RH/012 Drug Chart (MAR)', shortLabel: 'Drug Chart (MAR)', icon: Pill, tag: 'MAR', category: 'NURSING' },
+
+  // ── Monitoring, Vitals & Diagnostics ──
+  { id: 'form-RH010', label: 'RH/010 Hourly Vitals', shortLabel: 'Hourly Vitals', icon: Activity, tag: 'VITALS', category: 'MONITORING' },
+  { id: 'form-RH011', label: 'RH/011 Graphic TPR Sheet', shortLabel: 'Graphic TPR', icon: Activity, tag: 'TPR', category: 'MONITORING' },
+  { id: 'form-RH013', label: 'RH/013 Fluid Balance (I/O)', shortLabel: 'Fluid Balance', icon: Activity, tag: 'I/O', category: 'MONITORING' },
+  { id: 'form-RH014', label: 'RH/014 Diabetic Chart', shortLabel: 'Diabetic Chart', icon: Activity, tag: 'SUGAR', category: 'MONITORING' },
+  { id: 'form-RH030', label: 'RH/030 Lab & Diagnostics Log', shortLabel: 'Diagnostics Log', icon: Activity, tag: 'LAB', category: 'MONITORING' },
+
+  // ── Legal, Consents, Billing & Discharge ──
+  { id: 'consents', label: 'Digital E-Consents', shortLabel: 'E-Consents', icon: FileCheck, tag: 'PRE.2', category: 'ADMIN' },
+  { id: 'risk-assessment', label: 'Risk Assessment', shortLabel: 'Risk Assessment', icon: ShieldAlert, tag: 'PSQ.3', category: 'ADMIN' },
+  { id: 'billing', label: 'IP Billing', shortLabel: 'IP Billing', icon: Receipt, category: 'ADMIN' },
+  { id: 'discharge', label: 'Discharge Summary', shortLabel: 'Discharge', icon: CheckCircle, category: 'ADMIN' },
+  { id: 'audit-trail', label: 'Audit Log', shortLabel: 'Audit Trail', icon: ShieldCheck, tag: 'IMS.4', category: 'ADMIN' },
+  { id: 'standard-forms', label: 'All NABH Standard Forms', shortLabel: 'All 40 Forms', icon: FileSpreadsheet, tag: 'ALL 40', category: 'ADMIN' },
+];
+
+const TAB_CATEGORIES = [
+  { id: 'ALL' as const, label: 'All Workspaces', icon: Layers },
+  { id: 'CLINICAL' as const, label: 'Doctor & Rounds', icon: Stethoscope },
+  { id: 'NURSING' as const, label: 'Nursing & MAR', icon: Pill },
+  { id: 'MONITORING' as const, label: 'Vitals & Labs', icon: Activity },
+  { id: 'ADMIN' as const, label: 'Records & Billing', icon: FileCheck },
+];
+
+function AdmissionDetailsContent({ params }: { params: { id: string } }) {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const returnUrl = searchParams.get('returnUrl');
+
+  const [activeTab, setActiveTab] = useState('overview');
+  const [admission, setAdmission] = useState<any>(() => hmsStore.get(`ip_admission_${params.id}`));
+  const [loading, setLoading] = useState<boolean>(() => !hmsStore.get(`ip_admission_${params.id}`));
+  const [error, setError] = useState('');
+  const [existingBill, setExistingBill] = useState<any>(() => hmsStore.get(`ip_bill_${params.id}`));
+  const [showStandardFormsModal, setShowStandardFormsModal] = useState(false);
+  const [showNewBornModal, setShowNewBornModal] = useState(false);
+
+  // Quick Action Modals for Instant Clinical Entry (No tab hunting!)
+  const [showQuickVitalsModal, setShowQuickVitalsModal] = useState(false);
+  const [savingVitals, setSavingVitals] = useState(false);
+  const [quickVitals, setQuickVitals] = useState({
+    temperature: '',
+    bloodPressure: '',
+    pulse: '',
+    respiratoryRate: '',
+    spO2: '',
+    notes: ''
+  });
+
+  const [showQuickDoctorNoteModal, setShowQuickDoctorNoteModal] = useState(false);
+  const [savingDoctorNote, setSavingDoctorNote] = useState(false);
+  const [quickDoctorNote, setQuickDoctorNote] = useState({
+    roundType: 'ROUTINE',
+    notes: '',
+    assessment: '',
+    plan: ''
+  });
+
+  // Modern Tab overflow, categorization & view mode state
+  const tabsContainerRef = useRef<HTMLDivElement>(null);
+  const quickJumpRef = useRef<HTMLDivElement>(null);
+  const [activeCategory, setActiveCategory] = useState<TabCategory>('ALL');
+  const [viewMode, setViewMode] = useState<'single' | 'matrix'>('single');
+  const [showQuickJump, setShowQuickJump] = useState(false);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+
+  // Filter tabs by selected category
+  const visibleTabs = useMemo(() => {
+    if (activeCategory === 'ALL') return IP_TABS;
+    return IP_TABS.filter(tab => tab.category === activeCategory);
+  }, [activeCategory]);
+
+  // Keep activeTab visible if user changes tab externally
+  useEffect(() => {
+    const currentTab = IP_TABS.find(t => t.id === activeTab);
+    if (currentTab && activeCategory !== 'ALL' && currentTab.category !== activeCategory) {
+      setActiveCategory(currentTab.category);
+    }
+  }, [activeTab]);
+
+  // Click outside listener for quick jump dropdown
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (quickJumpRef.current && !quickJumpRef.current.contains(e.target as Node)) {
+        setShowQuickJump(false);
+      }
+    };
+    if (showQuickJump) {
+      document.addEventListener('mousedown', handleClickOutside);
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
+  }, [showQuickJump]);
+
+  const checkScroll = useCallback(() => {
+    const el = tabsContainerRef.current;
+    if (!el) return;
+    setCanScrollLeft(el.scrollLeft > 8);
+    setCanScrollRight(el.scrollLeft < el.scrollWidth - el.clientWidth - 8);
+  }, []);
+
+  useEffect(() => {
+    checkScroll();
+    window.addEventListener('resize', checkScroll);
+    return () => window.removeEventListener('resize', checkScroll);
+  }, [checkScroll, activeCategory, viewMode]);
+
+  // Auto-scroll selected tab into view smoothly
+  useEffect(() => {
+    const el = tabsContainerRef.current;
+    if (!el || viewMode === 'matrix') return;
+    const activeEl = el.querySelector('[data-active="true"]') as HTMLElement;
+    if (activeEl) {
+      activeEl.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    }
+    setTimeout(checkScroll, 300);
+  }, [activeTab, activeCategory, viewMode, checkScroll]);
+
+  const scrollTabs = (direction: 'left' | 'right') => {
+    const el = tabsContainerRef.current;
+    if (!el) return;
+    const scrollAmount = 280;
+    el.scrollBy({
+      left: direction === 'left' ? -scrollAmount : scrollAmount,
+      behavior: 'smooth'
+    });
+    setTimeout(checkScroll, 250);
+  };
+
+  const handleNavigateBack = useCallback(() => {
+    if (returnUrl) {
+      router.push(returnUrl);
+    } else {
+      router.push('/ip/dashboard');
+    }
+  }, [returnUrl, router]);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement;
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName)) {
+        return;
+      }
+      if (e.key === 'Escape') {
+        handleNavigateBack();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [handleNavigateBack]);
+
+  const fetchAdmission = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/ip/admissions/${params.id}`);
+      if (!res.ok) throw new Error('Failed to fetch admission details');
+      const data = await res.json();
+      setAdmission(data);
+      hmsStore.set(`ip_admission_${params.id}`, data, 60000);
+      setError('');
+    } catch (err) {
+      if (!hmsStore.get(`ip_admission_${params.id}`)) {
+        setAdmission(null);
+        setError('Failed to load admission details');
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [params.id]);
+
+  const checkExistingBill = async () => {
+    try {
+      const res = await fetch(`/api/billing/ip/${params.id}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success && data.data) {
+          setExistingBill(data.data);
+          hmsStore.set(`ip_bill_${params.id}`, data.data, 30000);
+        }
+      }
+    } catch { }
+  };
+
+  useEffect(() => {
+    fetchAdmission();
+    checkExistingBill();
+  }, [fetchAdmission]);
+
+  const getDaysAdmitted = () => {
+    if (!admission?.admissionDate) return 1;
+    return Math.max(1, Math.ceil((Date.now() - new Date(admission.admissionDate).getTime()) / (1000 * 60 * 60 * 24)));
+  };
+
+  const handleSaveQuickVitals = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingVitals(true);
+    try {
+      const res = await fetch(`/api/ip/admissions/${params.id}/observations`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          observationDate: new Date().toISOString(),
+          temperature: quickVitals.temperature || null,
+          bloodPressure: quickVitals.bloodPressure || null,
+          pulse: quickVitals.pulse || null,
+          respiratoryRate: quickVitals.respiratoryRate || null,
+          spO2: quickVitals.spO2 || null,
+          notes: quickVitals.notes || null,
+        })
+      });
+      if (!res.ok) throw new Error('Failed to save vitals');
+      toast.success('Vitals recorded successfully!');
+      setShowQuickVitalsModal(false);
+      setQuickVitals({ temperature: '', bloodPressure: '', pulse: '', respiratoryRate: '', spO2: '', notes: '' });
+      fetchAdmission();
+    } catch (err: any) {
+      toast.error(err.message || 'Could not record vitals');
+    } finally {
+      setSavingVitals(false);
+    }
+  };
+
+  const handleSaveQuickDoctorNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickDoctorNote.notes.trim()) {
+      toast.error('Please enter clinical progress notes');
+      return;
+    }
+    setSavingDoctorNote(true);
+    try {
+      const res = await fetch(`/api/ip/admissions/${params.id}/doctor-notes`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          dayNumber: getDaysAdmitted() || 1,
+          roundDate: new Date().toISOString(),
+          roundTime: new Date().toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit' }),
+          roundType: quickDoctorNote.roundType,
+          notes: quickDoctorNote.notes,
+          assessment: quickDoctorNote.assessment || null,
+          plan: quickDoctorNote.plan || null,
+          doctorId: admission?.doctorId || null
+        })
+      });
+      if (!res.ok) throw new Error('Failed to save doctor note');
+      toast.success('Clinical progress note saved successfully!');
+      setShowQuickDoctorNoteModal(false);
+      setQuickDoctorNote({ roundType: 'ROUTINE', notes: '', assessment: '', plan: '' });
+      fetchAdmission();
+    } catch (err: any) {
+      toast.error(err.message || 'Could not record doctor note');
+    } finally {
+      setSavingDoctorNote(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-[#f8fafc] flex items-center justify-center">
+        <div className="text-center">
+          <div className="w-10 h-10 border-4 border-teal-600 border-t-transparent rounded-full animate-spin mx-auto mb-3" />
+          <p className="text-slate-500 text-xs font-semibold">Loading Inpatient Case Sheet...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (error || !admission) {
+    return (
+      <div className="min-h-screen bg-[#f8fafc] flex items-center justify-center p-4">
+        <div className="text-center bg-white p-8 rounded-none border border-slate-300 shadow-2xs max-w-md w-full">
+          <XCircle className="mx-auto mb-3 text-rose-500" size={36} />
+          <h2 className="text-sm font-bold text-slate-900 mb-1 uppercase tracking-wide">Admission Record Not Found</h2>
+          <p className="text-slate-500 text-xs mb-4">{error || 'Could not load admission details.'}</p>
+          <Link href="/ip/dashboard" className="text-teal-600 hover:underline text-xs font-bold">
+            ← Back to In-Patient Services
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  const days = getDaysAdmitted();
+  const isICU = admission.ward?.wardType === 'ICU';
+  const isDischarged = admission.status === 'discharged';
+  const isEmergency = admission.admissionType === 'EMERGENCY';
+  const isMaternity = admission.admissionType === 'MATERNITY';
+  const isMLC = admission.admissionType === 'TRAUMA_MLC' || !!admission.notes?.includes('[MLC_AR:');
+  const isConsentPending = !!admission.notes?.includes('Consent Pending');
+
+  const arMatch = admission.notes?.match(/\[MLC_AR:([^\]]+)\]/);
+  const arNumber = arMatch ? arMatch[1] : admission.arNumber;
+
+  const patientName = `${admission.patient?.firstName || ''} ${admission.patient?.lastName || ''}`.trim() || 'Patient';
+  const patientAge = admission.patient?.age ? `${admission.patient.age} Y` : '—';
+  const patientGender = admission.patient?.gender ? admission.patient.gender.charAt(0).toUpperCase() : '—';
+  const admissionDateStr = admission.admissionDate ? format(new Date(admission.admissionDate), 'dd MMM yyyy, hh:mm a') : '—';
+
+  return (
+    <div className="min-h-screen bg-[#f8fafc] flex flex-col relative text-slate-800 font-sans">
+      <StandardHeader onSync={fetchAdmission} isSyncing={loading} />
+
+      {/* ── Top App Bar (MocDoc OP Style) ─────────────────────────────────── */}
+      <div className="bg-white border-b border-slate-200 px-4 sm:px-6 py-2.5 flex items-center justify-between sticky top-0 z-30 shadow-xs">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            onClick={handleNavigateBack}
+            className="p-1.5 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded transition-colors cursor-pointer"
+            title="Back (Esc)"
+          >
+            <ArrowLeft size={16} />
+          </button>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h1 className="text-sm font-bold text-slate-900">IP Case Sheet</h1>
+              <span className="font-mono font-bold text-teal-900 bg-teal-50 border border-teal-200 px-2 py-0.5 rounded text-[11px]">
+                IP #{admission.admissionNumber || admission.id?.slice(0, 8)}
+              </span>
+              {admission.patient?.patientId && (
+                <span className="font-mono font-bold text-slate-700 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded text-[11px]">
+                  {admission.patient.patientId}
+                </span>
+              )}
+              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide border ${
+                isDischarged
+                  ? 'bg-slate-100 text-slate-700 border-slate-300'
+                  : isICU
+                    ? 'bg-rose-100 text-rose-800 border-rose-300'
+                    : isEmergency
+                      ? 'bg-amber-100 text-amber-800 border-amber-300'
+                      : 'bg-emerald-100 text-emerald-800 border-emerald-300'
+              }`}>
+                {isDischarged ? 'DISCHARGED' : isICU ? 'CRITICAL (ICU)' : isEmergency ? 'EMERGENCY' : 'ADMITTED'}
+              </span>
+
+              {/* Pathway Tags & Alerts */}
+              {isMLC && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide border bg-rose-100 text-rose-900 border-rose-300 flex items-center gap-1">
+                  <AlertTriangle size={10} className="text-rose-600" />
+                  <span>MLC {arNumber ? `(${arNumber})` : ''}</span>
+                </span>
+              )}
+
+              {isMaternity && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide border bg-pink-100 text-pink-900 border-pink-300 flex items-center gap-1">
+                  <Baby size={10} className="text-pink-600" />
+                  <span>MATERNITY</span>
+                </span>
+              )}
+
+              {isConsentPending && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('consents')}
+                  className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide border bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100 transition cursor-pointer flex items-center gap-1"
+                  title="Click to sign pending admission consent"
+                >
+                  <AlertCircle size={10} className="text-amber-600" />
+                  <span>Consent Pending</span>
+                </button>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+              {admission.ward?.wardName || 'General Ward'} · Room {admission.roomNumber || '—'} · Bed {admission.bedNumber || '—'} · {admission.doctor ? `Dr. ${admission.doctor.firstName} ${admission.doctor.lastName}` : 'Duty Medical Officer'}
+            </p>
+          </div>
+        </div>
+
+        {/* Minimal Clinical Action Wordings / Links (No bulky buttons) */}
+        <div className="flex items-center gap-1 sm:gap-1.5 flex-shrink-0 flex-wrap text-xs">
+          {/* Pathway Quick Action: Maternity Newborn Entry */}
+          {isMaternity && (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowNewBornModal(true)}
+                className="flex items-center gap-1 text-pink-700 hover:text-pink-900 font-semibold text-[11.5px] hover:underline transition cursor-pointer py-1 px-1.5"
+                title="Record Newborn Baby Delivery & Case Sheet (RH/001)"
+              >
+                <Baby size={13} />
+                <span>Record Delivery</span>
+              </button>
+              <span className="text-slate-300">/</span>
+            </>
+          )}
+
+          {/* Pathway Quick Action: Accident MLC Police Intimation */}
+          {isMLC && (
+            <>
+              <button
+                type="button"
+                onClick={() => printStandardHospitalForm({
+                  formCode: 'RH/039',
+                  context: {
+                    patientName,
+                    age: patientAge,
+                    gender: patientGender,
+                    uhid: admission.patient?.patientId,
+                    phone: admission.patient?.phone,
+                    address: admission.patient?.address,
+                    ipNumber: admission.admissionNumber || admission.id?.slice(0, 8),
+                    arNumber: arNumber || 'AR/2026/0001',
+                    ward: admission.ward?.wardName,
+                    doctorName: admission.doctor ? `Dr. ${admission.doctor.firstName} ${admission.doctor.lastName}` : 'Duty Medical Officer'
+                  }
+                })}
+                className="flex items-center gap-1 text-rose-700 hover:text-rose-900 font-semibold text-[11.5px] hover:underline transition cursor-pointer py-1 px-1.5"
+                title="Print Police Intimation & Accident Register Report (RH/039)"
+              >
+                <Printer size={13} />
+                <span>Police Intimation</span>
+              </button>
+              <span className="text-slate-300">/</span>
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setShowStandardFormsModal(true)}
+            className="flex items-center gap-1 text-slate-700 hover:text-indigo-700 font-semibold text-[11.5px] hover:underline transition cursor-pointer py-1 px-1.5"
+            title="Open Hospital Standard Printable Forms (RH/001 - RH/040)"
+          >
+            <Printer size={13} className="text-slate-500" />
+            <span>Standard Forms</span>
+          </button>
+
+          <span className="text-slate-300">/</span>
+
+          {admission.patientId && (
+            <>
+              <Link
+                href={`/patients/${admission.patientId}?returnUrl=${encodeURIComponent(`/ip/admissions/${admission.id}`)}`}
+                className="flex items-center gap-1 text-slate-700 hover:text-teal-700 font-semibold text-[11.5px] hover:underline transition py-1 px-1.5"
+              >
+                <User size={13} className="text-slate-500" />
+                <span>Patient 360</span>
+              </Link>
+              <span className="text-slate-300">/</span>
+            </>
+          )}
+
+          {!isDischarged && (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowQuickVitalsModal(true)}
+                className="flex items-center gap-1 text-slate-700 hover:text-emerald-700 font-semibold text-[11.5px] hover:underline transition cursor-pointer py-1 px-1.5"
+                title="Instant Vitals Entry"
+              >
+                <Activity size={13} className="text-emerald-600" />
+                <span>+ Vitals</span>
+              </button>
+
+              <span className="text-slate-300">/</span>
+
+              <button
+                type="button"
+                onClick={() => setShowQuickDoctorNoteModal(true)}
+                className="flex items-center gap-1 text-slate-700 hover:text-blue-700 font-semibold text-[11.5px] hover:underline transition cursor-pointer py-1 px-1.5"
+                title="Instant Clinical Progress Note"
+              >
+                <Stethoscope size={13} className="text-blue-600" />
+                <span>+ Doctor Note</span>
+              </button>
+
+              <span className="text-slate-300">/</span>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('treatment')}
+                className="flex items-center gap-1 text-slate-700 hover:text-purple-700 font-semibold text-[11.5px] hover:underline transition cursor-pointer py-1 px-1.5"
+              >
+                <Pill size={13} className="text-purple-600" />
+                <span>+ Medication</span>
+              </button>
+
+              <span className="text-slate-300">/</span>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('billing')}
+                className="flex items-center gap-1 text-slate-700 hover:text-blue-700 font-semibold text-[11.5px] hover:underline transition cursor-pointer py-1 px-1.5"
+              >
+                <Receipt size={13} className="text-blue-600" />
+                <span>IP Billing</span>
+              </button>
+
+              <span className="text-slate-300">/</span>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('discharge')}
+                className="flex items-center gap-1 text-emerald-800 hover:text-emerald-900 font-bold text-[11.5px] hover:underline transition cursor-pointer py-1 px-1.5"
+              >
+                <CheckCircle size={13} className="text-emerald-600" />
+                <span>Discharge</span>
+              </button>
+            </>
+          )}
+
+          {existingBill && (
+            <>
+              <span className="text-slate-300">/</span>
+              <Link
+                href={`/billing/bills/${existingBill.id}`}
+                className="flex items-center gap-1 text-slate-700 hover:text-slate-900 font-semibold text-[11.5px] hover:underline transition py-1 px-1.5"
+              >
+                <span>View Bill</span>
+              </Link>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* ── Main Inpatient Case Sheet Frame (MocDoc Style) ────────────────── */}
+      <div className="flex-1 max-w-[1600px] w-full mx-auto px-2 sm:px-4 py-1 space-y-1.5 pb-6">
+
+        {/* Patient Demographic Strip (OP Match) - Compact */}
+        <div className="bg-white border border-slate-300 rounded-md px-3 py-1.5 shadow-2xs flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
+          <div><span className="text-slate-500 font-medium">Name: </span><span className="font-bold text-slate-900">{patientName}</span></div>
+          <div><span className="text-slate-500 font-medium">ID: </span><span className="font-bold text-slate-800 font-mono">{admission.patient?.patientId}</span></div>
+          <div><span className="text-slate-500 font-medium">Age: </span><span className="font-bold text-slate-800">{patientAge}</span></div>
+          <div><span className="text-slate-500 font-medium">Gender: </span><span className="font-bold text-slate-800">{patientGender}</span></div>
+          <div><span className="text-slate-500 font-medium">Ward/Bed: </span><span className="font-bold text-slate-800">{admission.ward?.wardName} - R.{admission.roomNumber}/B.{admission.bedNumber}</span></div>
+          <div><span className="text-slate-500 font-medium">Admitted: </span><span className="font-bold text-slate-800">{admissionDateStr}</span></div>
+          <div><span className="text-slate-500 font-medium">Stay: </span><span className="font-bold text-slate-800 text-teal-700">{days} {days === 1 ? 'Day' : 'Days'}</span></div>
+          {admission.patient?.phone && (
+            <div>
+              <span className="text-slate-500 font-medium">Phone: </span>
+              <span className="font-bold text-slate-800 font-mono">
+                {admission.patient.phone === '0000000000' || admission.patient.phone === '9999999999'
+                  ? <span className="text-amber-800 italic font-sans text-[11px]">Unidentified / None</span>
+                  : admission.patient.phone}
+              </span>
+            </div>
+          )}
+
+          {/* Allergy Alert (NABH Patient Safety) */}
+          {admission.patient?.allergies && admission.patient.allergies.length > 0 ? (
+            <div className="flex items-center gap-1.5 bg-rose-50 text-rose-800 border border-rose-300 px-2 py-0.5 rounded text-xs font-bold">
+              <span className="w-1.5 h-1.5 rounded-full bg-rose-600 animate-pulse" />
+              <span>Allergy: {admission.patient.allergies.map((a: any) => a.allergenName).join(', ')}</span>
+            </div>
+          ) : (
+            <div className="text-[10.5px] text-slate-600 bg-slate-50 border border-slate-200 px-2 py-0.5 rounded">
+              Allergies: <span className="text-slate-500">None Recorded</span>
+            </div>
+          )}
+        </div>
+
+        {/* ── Modern Clinical Workflow Tabs & Matrix Navigation ────────────────── */}
+        <div className="space-y-1">
+          {/* Category Filter Bar & Mode Switcher - Compact & Clean */}
+          <div className="bg-slate-50 border border-slate-200 rounded-md px-2 py-1 flex flex-wrap items-center justify-between gap-1.5 shadow-2xs">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-[10.5px] font-bold text-slate-400 uppercase tracking-wider pl-0.5 pr-0.5">Workspaces:</span>
+              {TAB_CATEGORIES.map((cat) => {
+                const isSelected = activeCategory === cat.id;
+                const count = cat.id === 'ALL' ? IP_TABS.length : IP_TABS.filter(t => t.category === cat.id).length;
+                const Icon = cat.icon;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveCategory(cat.id);
+                      if (viewMode === 'matrix') setViewMode('single');
+                    }}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all duration-150 flex items-center gap-1.5 cursor-pointer shadow-2xs ${
+                      isSelected
+                        ? 'bg-teal-700 text-white shadow-2xs ring-1 ring-teal-800 font-bold'
+                        : 'bg-white text-slate-700 hover:text-teal-900 hover:bg-slate-100 border border-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    <Icon size={12.5} className={isSelected ? 'text-teal-200' : 'text-slate-400'} />
+                    <span>{cat.label}</span>
+                    <span className={`text-[9.5px] font-mono px-1.5 py-0.2 rounded-full ${
+                      isSelected ? 'bg-teal-800/90 text-teal-100' : 'bg-slate-100 text-slate-500'
+                    }`}>
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-2">
+              {/* Matrix / Tabs Toggle Button */}
+              <button
+                type="button"
+                onClick={() => setViewMode(prev => prev === 'single' ? 'matrix' : 'single')}
+                className={`px-2.5 py-1 text-[11px] font-medium rounded-md border transition-all cursor-pointer flex items-center gap-1.5 shadow-2xs ${
+                  viewMode === 'matrix'
+                    ? 'bg-teal-700 text-white border-teal-800 font-bold'
+                    : 'bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-100 border-slate-200'
+                }`}
+                title={viewMode === 'matrix' ? 'Switch back to single row tabs' : 'View full clinical form matrix'}
+              >
+                <Layers size={12.5} className={viewMode === 'matrix' ? 'text-teal-200' : 'text-slate-500'} />
+                <span>{viewMode === 'matrix' ? 'Tabs View' : 'Matrix Overview'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Matrix Overview (Organized 4-Column Clinical Grid) */}
+          {viewMode === 'matrix' && (
+            <div className="p-3.5 bg-gradient-to-b from-slate-50 to-white border border-slate-300 rounded-lg shadow-2xs space-y-3">
+              <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+                <div className="flex items-center gap-2">
+                  <div className="w-6 h-6 rounded-md bg-teal-100 text-teal-800 flex items-center justify-center font-bold text-xs">
+                    📋
+                  </div>
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-900">Inpatient Clinical Dossier Matrix</h4>
+                    <p className="text-[10.5px] text-slate-500">Quickly switch between doctor rounds, bedside nursing, vitals & hospital records</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('single')}
+                  className="text-[11px] font-bold text-teal-800 hover:text-teal-950 bg-teal-50 hover:bg-teal-100 border border-teal-300 px-3 py-1 rounded-md transition shadow-2xs cursor-pointer"
+                >
+                  Close Matrix View ✕
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {TAB_CATEGORIES.filter(c => c.id !== 'ALL').map((cat) => {
+                  const catTabs = IP_TABS.filter(t => t.category === cat.id);
+                  const CatIcon = cat.icon;
+                  return (
+                    <div key={cat.id} className="bg-white border border-slate-200 rounded-lg p-2.5 shadow-2xs flex flex-col justify-between">
+                      <div>
+                        <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100">
+                          <div className="flex items-center gap-1.5 text-xs font-bold text-teal-950">
+                            <CatIcon size={14} className="text-teal-600" />
+                            <span>{cat.label}</span>
+                          </div>
+                          <span className="text-[10px] font-mono text-slate-400 bg-slate-100 px-1.5 py-0.2 rounded-full">
+                            {catTabs.length}
+                          </span>
+                        </div>
+                        <div className="space-y-1">
+                          {catTabs.map((t) => {
+                            const isCurrent = activeTab === t.id;
+                            const TIcon = t.icon;
+                            return (
+                              <button
+                                key={t.id}
+                                type="button"
+                                onClick={() => {
+                                  setActiveTab(t.id);
+                                  setViewMode('single');
+                                }}
+                                className={`w-full text-left px-2 py-1.5 rounded-md text-xs transition flex items-center justify-between cursor-pointer ${
+                                  isCurrent
+                                    ? 'bg-teal-700 text-white font-bold shadow-2xs'
+                                    : 'text-slate-700 hover:bg-slate-50 hover:text-teal-900 font-medium'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2 truncate">
+                                  {TIcon && <TIcon size={12} className={isCurrent ? 'text-teal-200' : 'text-slate-400'} />}
+                                  <span className="truncate">{t.shortLabel || t.label}</span>
+                                </div>
+                                {t.tag && (
+                                  <span className={`text-[9px] font-mono px-1 py-0.2 rounded shrink-0 ${
+                                    isCurrent ? 'bg-teal-800 text-teal-100' : 'bg-slate-100 text-slate-600'
+                                  }`}>
+                                    {t.tag}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Single Row Horizontal Tab Strip with Smooth Scroll & Quick Jump */}
+          <div className="relative border-b border-slate-300 pt-1 flex items-end justify-between gap-1">
+            {/* Scroll Left Button (visible when scrolled to the right) */}
+            {canScrollLeft && (
+              <button
+                type="button"
+                onClick={() => scrollTabs('left')}
+                className="absolute left-0 top-1/2 -translate-y-1/2 z-20 h-7 w-7 bg-white hover:bg-teal-50 text-slate-700 hover:text-teal-800 shadow-md border border-slate-300 rounded-full flex items-center justify-center transition cursor-pointer"
+                title="Scroll left"
+              >
+                <ChevronLeft size={16} />
+              </button>
+            )}
+
+            {/* Scrollable Tabs List */}
+            <div
+              ref={tabsContainerRef}
+              onScroll={checkScroll}
+              className="flex items-end gap-1 flex-1 overflow-x-auto scroll-smooth flex-nowrap"
+              style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
+            >
+              {visibleTabs.map((tab) => {
+                const isActive = activeTab === tab.id;
+                const Icon = tab.icon;
+                return (
+                  <button
+                    key={tab.id}
+                    data-active={isActive ? 'true' : 'false'}
+                    type="button"
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`group px-2.5 py-1 text-xs transition-all duration-150 whitespace-nowrap cursor-pointer flex items-center gap-1.5 shrink-0 rounded-t-lg select-none ${
+                      isActive
+                        ? 'bg-white font-bold text-teal-950 border-t-2 border-t-teal-600 border-x border-slate-300 -mb-[1px] z-10 border-b-transparent shadow-xs'
+                        : 'text-slate-600 hover:text-teal-950 font-semibold bg-transparent hover:bg-slate-100/70'
+                    }`}
+                  >
+                    {Icon && (
+                      <Icon
+                        size={13}
+                        className={isActive ? 'text-teal-600 shrink-0' : 'text-slate-400 group-hover:text-slate-600 shrink-0'}
+                      />
+                    )}
+                    <span>{tab.label}</span>
+                    {tab.tag && (
+                      <span
+                        className={`text-[9px] font-mono px-1.5 py-0.2 rounded font-semibold tracking-wide ${
+                          isActive
+                            ? 'bg-teal-50 text-teal-700 border border-teal-200'
+                            : 'bg-slate-100 text-slate-500 group-hover:bg-slate-200/80 group-hover:text-slate-700'
+                        }`}
+                      >
+                        {tab.tag}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Right Controls: Scroll Right + Quick Jump Dropdown */}
+            <div className="flex items-center gap-1.5 shrink-0 pb-1 z-20">
+              {canScrollRight && (
+                <button
+                  type="button"
+                  onClick={() => scrollTabs('right')}
+                  className="h-7 w-7 bg-white hover:bg-teal-50 text-slate-700 hover:text-teal-800 shadow-md border border-slate-300 rounded-full flex items-center justify-center transition cursor-pointer"
+                  title="Scroll right"
+                >
+                  <ChevronRight size={16} />
+                </button>
+              )}
+
+              {/* Quick Jump Dropdown Menu */}
+              <div className="relative" ref={quickJumpRef}>
+                <button
+                  type="button"
+                  onClick={() => setShowQuickJump(!showQuickJump)}
+                  className="px-2.5 py-1 text-xs font-bold bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded shadow-2xs flex items-center gap-1 cursor-pointer transition"
+                  title="Jump instantly to any form"
+                >
+                  <span className="text-teal-600">⚡</span>
+                  <span className="hidden sm:inline">Jump to Form</span>
+                  <ChevronDown size={13} className={`text-slate-400 transition-transform ${showQuickJump ? 'rotate-180' : ''}`} />
+                </button>
+
+                {showQuickJump && (
+                  <div className="absolute right-0 top-full mt-1.5 w-72 max-h-[460px] overflow-y-auto bg-white border border-slate-200 rounded-xl shadow-2xl p-2 z-50 animate-in fade-in zoom-in-95 duration-100">
+                    <div className="px-2 py-1.5 border-b border-slate-100 mb-1 flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wider">Clinical Workspaces</span>
+                      <span className="text-[10px] text-slate-400 font-mono">18 Forms</span>
+                    </div>
+
+                    {TAB_CATEGORIES.filter(c => c.id !== 'ALL').map((category) => {
+                      const catTabs = IP_TABS.filter(t => t.category === category.id);
+                      const CatIcon = category.icon;
+                      return (
+                        <div key={category.id} className="mb-2">
+                          <div className="px-2 py-1 text-[10px] font-bold text-teal-800 bg-teal-50/60 rounded flex items-center gap-1 mb-1">
+                            <CatIcon size={11} className="text-teal-600" />
+                            <span>{category.label}</span>
+                          </div>
+                          <div className="space-y-0.5">
+                            {catTabs.map((t) => {
+                              const isTabActive = activeTab === t.id;
+                              const TIcon = t.icon;
+                              return (
+                                <button
+                                  key={t.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setActiveTab(t.id);
+                                    setShowQuickJump(false);
+                                  }}
+                                  className={`w-full text-left px-2 py-1.5 rounded-lg text-xs flex items-center justify-between transition cursor-pointer ${
+                                    isTabActive
+                                      ? 'bg-teal-700 text-white font-bold shadow-2xs'
+                                      : 'text-slate-700 hover:bg-slate-100 font-medium'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-2 truncate">
+                                    {TIcon && <TIcon size={13} className={isTabActive ? 'text-teal-200' : 'text-slate-400'} />}
+                                    <span className="truncate">{t.label}</span>
+                                  </div>
+                                  {t.tag && (
+                                    <span className={`text-[9px] font-mono px-1.5 py-0.2 rounded shrink-0 ml-1.5 ${
+                                      isTabActive ? 'bg-teal-800 text-teal-100' : 'bg-slate-100 text-slate-600'
+                                    }`}>
+                                      {t.tag}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* ── Tab Content Container ────────────────────────────────────────── */}
+        <div className="bg-white border border-slate-300 rounded-b-md p-1.5 sm:p-2 shadow-2xs min-h-[400px]">
+          {activeTab === 'overview' && <OverviewTab admission={admission} onRefresh={fetchAdmission} />}
+
+          {/* ── 10 Inpatient Ward Monitoring NABH Forms (Digital Entry & Legal A4) ── */}
+          {activeTab === 'form-RH006' && (
+            <StandardFormsWorkspaceTab
+              admissionId={admission.id}
+              admission={admission}
+              defaultFormCode="RH/006"
+              hideSidebar={true}
+              onNavigateForm={(code) => setActiveTab(`form-${code.replace('/', '')}`)}
+            />
+          )}
+          {(activeTab === 'form-RH007' || activeTab === 'doctor-notes') && (
+            <StandardFormsWorkspaceTab
+              admissionId={admission.id}
+              admission={admission}
+              defaultFormCode="RH/007"
+              hideSidebar={true}
+              onNavigateForm={(code) => setActiveTab(`form-${code.replace('/', '')}`)}
+            />
+          )}
+          {activeTab === 'form-RH008' && (
+            <StandardFormsWorkspaceTab
+              admissionId={admission.id}
+              admission={admission}
+              defaultFormCode="RH/008"
+              hideSidebar={true}
+              onNavigateForm={(code) => setActiveTab(`form-${code.replace('/', '')}`)}
+            />
+          )}
+          {(activeTab === 'form-RH009' || activeTab === 'notes') && (
+            <StandardFormsWorkspaceTab
+              admissionId={admission.id}
+              admission={admission}
+              defaultFormCode="RH/009"
+              hideSidebar={true}
+              onNavigateForm={(code) => setActiveTab(`form-${code.replace('/', '')}`)}
+            />
+          )}
+          {(activeTab === 'form-RH010' || activeTab === 'vitals') && (
+            <StandardFormsWorkspaceTab
+              admissionId={admission.id}
+              admission={admission}
+              defaultFormCode="RH/010"
+              hideSidebar={true}
+              onNavigateForm={(code) => setActiveTab(`form-${code.replace('/', '')}`)}
+            />
+          )}
+          {activeTab === 'form-RH011' && (
+            <StandardFormsWorkspaceTab
+              admissionId={admission.id}
+              admission={admission}
+              defaultFormCode="RH/011"
+              hideSidebar={true}
+              onNavigateForm={(code) => setActiveTab(`form-${code.replace('/', '')}`)}
+            />
+          )}
+          {(activeTab === 'form-RH012' || activeTab === 'treatment') && (
+            <StandardFormsWorkspaceTab
+              admissionId={admission.id}
+              admission={admission}
+              defaultFormCode="RH/012"
+              hideSidebar={true}
+              onNavigateForm={(code) => setActiveTab(`form-${code.replace('/', '')}`)}
+            />
+          )}
+          {activeTab === 'form-RH013' && (
+            <StandardFormsWorkspaceTab
+              admissionId={admission.id}
+              admission={admission}
+              defaultFormCode="RH/013"
+              hideSidebar={true}
+              onNavigateForm={(code) => setActiveTab(`form-${code.replace('/', '')}`)}
+            />
+          )}
+          {activeTab === 'form-RH014' && (
+            <StandardFormsWorkspaceTab
+              admissionId={admission.id}
+              admission={admission}
+              defaultFormCode="RH/014"
+              hideSidebar={true}
+              onNavigateForm={(code) => setActiveTab(`form-${code.replace('/', '')}`)}
+            />
+          )}
+          {(activeTab === 'form-RH030' || activeTab === 'diagnostics') && (
+            <StandardFormsWorkspaceTab
+              admissionId={admission.id}
+              admission={admission}
+              defaultFormCode="RH/030"
+              hideSidebar={true}
+              onNavigateForm={(code) => setActiveTab(`form-${code.replace('/', '')}`)}
+            />
+          )}
+
+          {/* All 40 Standard Forms Master Directory */}
+          {activeTab === 'standard-forms' && (
+            <StandardFormsWorkspaceTab
+              admissionId={admission.id}
+              admission={admission}
+              hideSidebar={false}
+              onNavigateForm={(code) => setActiveTab(`form-${code.replace('/', '')}`)}
+            />
+          )}
+
+          {/* Dynamic Custom Forms or Unmatched Form Codes */}
+          {activeTab.startsWith('form-') && ![
+            'form-RH006', 'form-RH007', 'form-RH008', 'form-RH009', 'form-RH010',
+            'form-RH011', 'form-RH012', 'form-RH013', 'form-RH014', 'form-RH030'
+          ].includes(activeTab) && (
+            <StandardFormsWorkspaceTab
+              admissionId={admission.id}
+              admission={admission}
+              defaultFormCode={activeTab.replace('form-', '').replace(/([A-Za-z]+)(\d+)/, '$1/$2')}
+              hideSidebar={true}
+              onNavigateForm={(code) => setActiveTab(`form-${code.replace('/', '')}`)}
+            />
+          )}
+
+          {/* Surgical, Consents, Billing, Discharge & Audit */}
+          {activeTab === 'surgical-notes' && <SurgicalNotesTab admissionId={admission.id} admission={admission} />}
+          {activeTab === 'consents' && <ConsentTab admissionId={admission.id} admission={admission} />}
+          {activeTab === 'risk-assessment' && <RiskAssessmentTab admissionId={admission.id} admission={admission} />}
+          {activeTab === 'billing' && (
+            <BillingTab
+              admission={admission}
+              daysAdmitted={days}
+              onNavigateToDischarge={() => setActiveTab('discharge')}
+            />
+          )}
+          {activeTab === 'discharge' && <DischargeTab admissionId={admission.id} admission={admission} />}
+          {activeTab === 'audit-trail' && <ClinicalAuditTab admissionId={admission.id} admission={admission} />}
+        </div>
+      </div>
+
+      {/* Standard Form Print Modal */}
+      {showStandardFormsModal && (
+        <StandardFormPrintModal
+          isOpen={showStandardFormsModal}
+          onClose={() => setShowStandardFormsModal(false)}
+          admissionId={admission.id}
+          onOpenWorkspace={(formCode) => {
+            setActiveTab('standard-forms');
+          }}
+          context={{
+            patientName: `${admission.patient?.firstName || ''} ${admission.patient?.lastName || ''}`.trim(),
+            age: admission.patient?.age,
+            gender: admission.patient?.gender,
+            uhid: admission.patient?.patientId,
+            ipNo: admission.admissionNumber || admission.id,
+            wardRoom: `${admission.ward?.wardName || 'Ward'} / Room ${admission.roomNumber || ''} Bed ${admission.bedNumber || ''}`,
+            consultantName: admission.doctor ? `Dr. ${admission.doctor.firstName} ${admission.doctor.lastName}` : '',
+            date: new Date().toLocaleDateString('en-GB'),
+            phone: admission.patient?.phone || '',
+            address: admission.patient?.address || '',
+            diagnosis: admission.diagnosis || ''
+          }}
+        />
+      )}
+
+      {/* Newborn Delivery Modal (RH/001) */}
+      {showNewBornModal && (
+        <NewBornCaseSheetModal
+          isOpen={showNewBornModal}
+          onClose={() => setShowNewBornModal(false)}
+          motherContext={{
+            motherAdmissionId: admission.id,
+            motherUhid: admission.patient?.patientId,
+            motherName: patientName,
+            address: admission.patient?.address
+          }}
+        />
+      )}
+
+      {/* ── ⚡ Quick Vitals Entry Modal (Instant entry without tab hunting) ── */}
+      {showQuickVitalsModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-2xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-lg shadow-2xl border border-slate-300 max-w-lg w-full overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            <div className="bg-gradient-to-r from-teal-700 to-emerald-800 text-white px-5 py-3 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Activity size={16} className="text-emerald-300" />
+                <h3 className="text-xs font-bold uppercase tracking-wider">
+                  ⚡ Quick Inpatient Vitals Entry
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowQuickVitalsModal(false)}
+                className="text-white/80 hover:text-white font-bold text-sm cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveQuickVitals} className="p-5 space-y-4 text-xs">
+              <div className="text-[11px] text-slate-500 bg-teal-50 border border-teal-200 p-2 rounded">
+                Recording vitals for <strong>{patientName}</strong> ({admission.ward?.wardName || 'Ward'} · Bed {admission.bedNumber || '—'})
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-700 uppercase mb-1">
+                    BP (mmHg)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. 120/80"
+                    className="w-full p-2 bg-slate-50 border border-slate-300 rounded font-semibold text-xs focus:bg-white focus:border-teal-500"
+                    value={quickVitals.bloodPressure}
+                    onChange={e => setQuickVitals({ ...quickVitals, bloodPressure: e.target.value })}
+                    autoFocus
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-700 uppercase mb-1">
+                    Pulse (bpm)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. 74"
+                    className="w-full p-2 bg-slate-50 border border-slate-300 rounded font-semibold text-xs focus:bg-white focus:border-teal-500"
+                    value={quickVitals.pulse}
+                    onChange={e => setQuickVitals({ ...quickVitals, pulse: e.target.value })}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-700 uppercase mb-1">
+                    Temp (°F)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. 98.6"
+                    className="w-full p-2 bg-slate-50 border border-slate-300 rounded font-semibold text-xs focus:bg-white focus:border-teal-500"
+                    value={quickVitals.temperature}
+                    onChange={e => setQuickVitals({ ...quickVitals, temperature: e.target.value })}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-700 uppercase mb-1">
+                    SpO2 (%)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. 99"
+                    className="w-full p-2 bg-slate-50 border border-slate-300 rounded font-semibold text-xs focus:bg-white focus:border-teal-500"
+                    value={quickVitals.spO2}
+                    onChange={e => setQuickVitals({ ...quickVitals, spO2: e.target.value })}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-700 uppercase mb-1">
+                    Resp Rate (/min)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. 18"
+                    className="w-full p-2 bg-slate-50 border border-slate-300 rounded font-semibold text-xs focus:bg-white focus:border-teal-500"
+                    value={quickVitals.respiratoryRate}
+                    onChange={e => setQuickVitals({ ...quickVitals, respiratoryRate: e.target.value })}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-700 uppercase mb-1">
+                  Clinical Observation / Nurse Remarks
+                </label>
+                <textarea
+                  rows={2}
+                  placeholder="Patient condition, conscious level, pain score..."
+                  className="w-full p-2 bg-slate-50 border border-slate-300 rounded text-xs font-medium focus:bg-white focus:border-teal-500 resize-none"
+                  value={quickVitals.notes}
+                  onChange={e => setQuickVitals({ ...quickVitals, notes: e.target.value })}
+                />
+              </div>
+
+              <div className="border-t border-slate-200 pt-3 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowQuickVitalsModal(false)}
+                  className="px-3.5 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingVitals}
+                  className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs font-bold shadow-xs cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <CheckCircle size={13} />
+                  <span>{savingVitals ? 'Saving...' : 'Save Vitals Now'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ── ⚡ Quick Doctor Progress Note Modal ── */}
+      {showQuickDoctorNoteModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-2xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-lg shadow-2xl border border-slate-300 max-w-lg w-full overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            <div className="bg-gradient-to-r from-blue-700 to-indigo-800 text-white px-5 py-3 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Stethoscope size={16} className="text-blue-300" />
+                <h3 className="text-xs font-bold uppercase tracking-wider">
+                  ⚡ Quick Doctor Round & Progress Note
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowQuickDoctorNoteModal(false)}
+                className="text-white/80 hover:text-white font-bold text-sm cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveQuickDoctorNote} className="p-5 space-y-4 text-xs">
+              <div className="text-[11px] text-slate-500 bg-blue-50 border border-blue-200 p-2 rounded">
+                Patient: <strong>{patientName}</strong> · Day {getDaysAdmitted()} of Inpatient Stay
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-700 uppercase mb-1">
+                  Round Type
+                </label>
+                <select
+                  className="w-full p-2 bg-slate-50 border border-slate-300 rounded font-semibold text-xs focus:bg-white focus:border-teal-500 cursor-pointer"
+                  value={quickDoctorNote.roundType}
+                  onChange={e => setQuickDoctorNote({ ...quickDoctorNote, roundType: e.target.value })}
+                >
+                  <option value="ROUTINE">Routine Daily Round</option>
+                  <option value="EMERGENCY">Emergency / SOS Round</option>
+                  <option value="POST_OP">Post-Operative Review</option>
+                  <option value="SPECIALIST">Consultant / Specialist Review</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-700 uppercase mb-1">
+                  Progress Notes & Examination Findings <span className="text-rose-600">*</span>
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  placeholder="Clinical progress, response to treatment, general condition..."
+                  className="w-full p-2 bg-slate-50 border border-slate-300 rounded text-xs font-medium focus:bg-white focus:border-teal-500 resize-none"
+                  value={quickDoctorNote.notes}
+                  onChange={e => setQuickDoctorNote({ ...quickDoctorNote, notes: e.target.value })}
+                  autoFocus
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-700 uppercase mb-1">
+                  Assessment & Clinical Plan (optional)
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g. Continue IV antibiotics, taper steroids, review ultrasound tomorrow"
+                  className="w-full p-2 bg-slate-50 border border-slate-300 rounded text-xs font-medium focus:bg-white focus:border-teal-500"
+                  value={quickDoctorNote.plan}
+                  onChange={e => setQuickDoctorNote({ ...quickDoctorNote, plan: e.target.value })}
+                />
+              </div>
+
+              <div className="border-t border-slate-200 pt-3 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowQuickDoctorNoteModal(false)}
+                  className="px-3.5 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingDoctorNote}
+                  className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded text-xs font-bold shadow-xs cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <CheckCircle size={13} />
+                  <span>{savingDoctorNote ? 'Saving...' : 'Save Doctor Note'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function AdmissionDetailPage({ params }: { params: { id: string } }) {
+  return (
+    <Suspense fallback={
+      <div className="min-h-screen bg-[#f8fafc] flex items-center justify-center">
+        <div className="w-10 h-10 border-4 border-teal-600 border-t-transparent rounded-full animate-spin" />
+      </div>
+    }>
+      <AdmissionDetailsContent params={params} />
+    </Suspense>
+  );
+}

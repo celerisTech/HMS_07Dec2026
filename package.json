@@ -1,0 +1,148 @@
+{
+    "name": "hospital-management-system",
+    "version": "1.0.0",
+    "description": "Hospital Management System - Standalone Desktop Application",
+    "main": "dist-electron/main.js",
+    "scripts": {
+        "test": "node scripts/run-all-tests.js",
+        "dev": "concurrently \"npm run dev:next\" \"npm run dev:electron\"",
+        "dev:clean": "taskkill /F /IM node.exe & taskkill /F /IM electron.exe & npm run dev",
+        "dev:next": "next dev",
+        "dev:electron": "wait-on http://localhost:3000 && tsc -p electron/tsconfig.json && cross-env NODE_ENV=development electron .",
+        "build": "npm run build:next && npm run build:electron",
+        "build:next": "next build",
+        "build:electron": "tsc -p electron/tsconfig.json && node -e \"require('fs').copyFileSync('electron/setup.html','dist-electron/setup.html'); require('fs').copyFileSync('electron/splash.html','dist-electron/splash.html')\"",
+        "dist": "cross-env NODE_ENV=production npm run build && electron-builder",
+        "dist:win": "cross-env NODE_ENV=production npm run build && electron-builder --win",
+        "start": "electron .",
+        "prisma:generate": "prisma generate",
+        "prisma:migrate": "prisma migrate dev",
+        "prisma:studio": "prisma studio",
+        "version:patch": "npm version patch && npm run dist:win",
+        "version:minor": "npm version minor && npm run dist:win",
+        "version:major": "npm version major && npm run dist:win",
+        "postinstall": "prisma generate"
+    },
+    "keywords": [
+        "hospital",
+        "management",
+        "electron",
+        "nextjs",
+        "typescript",
+        "mysql"
+    ],
+    "author": "Celeris",
+    "license": "MIT",
+    "dependencies": {
+        "@hookform/resolvers": "^3.9.0",
+        "@prisma/client": "5.22.0",
+        "@types/bcryptjs": "^2.4.6",
+        "@types/qrcode": "^1.5.6",
+        "axios": "^1.7.0",
+        "bcryptjs": "^3.0.3",
+        "buffer": "^6.0.3",
+        "chart.js": "^4.5.1",
+        "clsx": "^2.1.0",
+        "crypto-browserify": "^3.12.1",
+        "date-fns": "^3.6.0",
+        "docx": "^9.10.0",
+        "electron-updater": "^6.8.9",
+        "html2canvas": "^1.4.1",
+        "iron-session": "^8.0.4",
+        "jspdf": "^3.0.4",
+        "lucide-react": "^0.400.0",
+        "mysql2": "^3.11.0",
+        "next": "^14.2.0",
+        "path-browserify": "^1.0.1",
+        "process": "^0.11.10",
+        "qrcode": "^1.5.4",
+        "react": "^18.3.0",
+        "react-chartjs-2": "^5.3.1",
+        "react-dom": "^18.3.0",
+        "react-hook-form": "^7.53.0",
+        "sonner": "^1.5.0",
+        "stream-browserify": "^3.0.0",
+        "util": "^0.12.5",
+        "winston": "^3.19.0",
+        "winston-daily-rotate-file": "^5.0.0",
+        "xlsx": "^0.18.5",
+        "zod": "^3.23.0"
+    },
+    "optionalDependencies": {
+        "keytar": "^7.9.0"
+    },
+    "devDependencies": {
+        "@next/bundle-analyzer": "^16.4.6",
+        "@types/html2canvas": "^0.5.35",
+        "@types/node": "^20.14.0",
+        "@types/react": "^18.3.0",
+        "@types/react-dom": "^18.3.0",
+        "autoprefixer": "^10.4.0",
+        "concurrently": "^8.2.0",
+        "cross-env": "^7.0.3",
+        "electron": "^31.0.0",
+        "electron-builder": "^24.13.0",
+        "eslint": "^8.57.0",
+        "eslint-config-next": "^14.2.0",
+        "postcss": "^8.4.0",
+        "prisma": "5.22.0",
+        "tailwindcss": "^3.4.0",
+        "typescript": "^5.5.0",
+        "wait-on": "^7.2.0"
+    },
+    "build": {
+        "asar": false,
+        "appId": "com.hospital.management",
+        "productName": "Hospital Management System",
+        "publish": {
+            "provider": "generic",
+            "url": "https://your-update-server.com/hms-releases/"
+        },
+        "directories": {
+            "output": "release4"
+        },
+        "files": [
+            "dist-electron/**/*",
+            "prisma/**/*",
+            ".next/**/*",
+            "public/**/*",
+            "!public/uploads/**/*",
+            "!**/*.md",
+            "!**/.git/**",
+            "!**/.env*",
+            "!Dump*/**",
+            "!**/*.sql",
+            "!scratch/**",
+            "!tmp/**",
+            "!scripts/debug/**",
+            "!docx_template_extracted/**",
+            "!.test_doctor_change.js",
+            "package.json"
+        ],
+        "extraResources": [
+            {
+                "from": "node_modules/prisma-client-custom",
+                "to": "app/node_modules/prisma-client-custom",
+                "filter": [
+                    "**/*",
+                    "!**/*.d.ts"
+                ]
+            }
+        ],
+        "win": {
+            "target": [
+                "nsis"
+            ],
+            "icon": "public/icon.png"
+        },
+        "nsis": {
+            "oneClick": false,
+            "allowToChangeInstallationDirectory": true,
+            "createDesktopShortcut": true,
+            "createStartMenuShortcut": true
+        }
+    },
+    "prisma": {
+        "seed": "node prisma/seed.ts"
+    }
+}

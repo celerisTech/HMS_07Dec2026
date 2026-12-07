@@ -1,0 +1,478 @@
+/* stylelint-disable-next-line at-rule-no-unknown */
+@tailwind base;
+/* stylelint-disable-next-line at-rule-no-unknown */
+@tailwind components;
+/* stylelint-disable-next-line at-rule-no-unknown */
+@tailwind utilities;
+
+:root {
+  --foreground-rgb: 0, 0, 0;
+  --background-start-rgb: 214, 219, 220;
+  --background-end-rgb: 255, 255, 255;
+
+  /* Primary Gradient: Professional Medical Blue to Teal */
+  --gradient-primary-start: #0369a1;
+  --gradient-primary-end: #0891b2;
+
+  /* Secondary Gradient: Deep Slate to Professional Gray */
+  --gradient-secondary-start: #1e293b;
+  --gradient-secondary-end: #475569;
+
+  /* Success Gradient: Medical Green to Emerald */
+  --gradient-success-start: #059669;
+  --gradient-success-end: #10b981;
+
+  /* Warning Gradient: Medical Amber to Orange */
+  --gradient-warning-start: #d97706;
+  --gradient-warning-end: #f59e0b;
+
+  /* Danger Gradient: Medical Red to Rose */
+  --gradient-danger-start: #dc2626;
+  --gradient-danger-end: #ef4444;
+
+  /* Neutral Gradient: Professional Gray to Slate */
+  --gradient-neutral-start: #17345cff;
+  --gradient-neutral-end: #204170ff;
+
+  /* Dark Background Gradient: Deep Professional */
+  --gradient-dark-bg-start: #162853ff;
+  --gradient-dark-bg-end: #092a5fff;
+
+  /* Light Background Gradient: Professional Medical Light */
+  --gradient-light-bg-start: #85c5e2ff;
+  --gradient-light-bg-end: #485055ff;
+
+  /* Rose Velvet Accent: Deep Rose to Mauve (Darker accents) */
+  --gradient-rose-velvet-start: #ffffffff;
+  --gradient-rose-velvet-end: #f0f0f0ff;
+
+  /* Safe Area Insets defaults with fallbacks */
+  --safe-area-top: env(safe-area-inset-top, 0px);
+  --safe-area-right: env(safe-area-inset-right, 0px);
+  --safe-area-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-area-left: env(safe-area-inset-left, 0px);
+}
+
+/* Safe area padding utilities */
+.safe-p-all {
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+  padding-bottom: max(1.5rem, env(safe-area-inset-bottom));
+  padding-left: max(0.75rem, env(safe-area-inset-left));
+  padding-right: max(0.75rem, env(safe-area-inset-right));
+}
+
+.safe-pb {
+  padding-bottom: max(1.5rem, env(safe-area-inset-bottom));
+}
+
+.safe-px {
+  padding-left: max(0.75rem, env(safe-area-inset-left));
+  padding-right: max(0.75rem, env(safe-area-inset-right));
+}
+
+/* Page Background - Global White Theme & Remove Default Scrollbars */
+html,
+body {
+  color: rgb(var(--foreground-rgb));
+  background: #ffffff;
+  min-height: 100vh;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+/* Base form inputs text color ensuring entered values are always visible */
+input,
+select,
+textarea {
+  color: #0f172a;
+}
+
+/* Remove side scrollbars across all browsers */
+::-webkit-scrollbar {
+  display: none;
+  width: 0px;
+  height: 0px;
+}
+
+/* Dark Theme Support */
+body.dark,
+body[data-theme="dark"],
+html.dark body,
+html[data-theme="dark"] body {
+  background: #0f172a;
+  color: #e2e8f0;
+}
+
+.dark input,
+.dark select,
+.dark textarea,
+[data-theme="dark"] input,
+[data-theme="dark"] select,
+[data-theme="dark"] textarea {
+  color: #f8fafc;
+}
+
+/* Global Gradient Utilities - Keeping definitions but standardizing light usage */
+.bg-gradient-primary {
+  background: linear-gradient(135deg, var(--gradient-primary-start), var(--gradient-primary-end));
+}
+
+.bg-gradient-secondary {
+  background: linear-gradient(135deg, var(--gradient-secondary-start), var(--gradient-secondary-end));
+}
+
+.bg-gradient-success {
+  background: linear-gradient(135deg, var(--gradient-success-start), var(--gradient-success-end));
+}
+
+.bg-gradient-warning {
+  background: linear-gradient(135deg, var(--gradient-warning-start), var(--gradient-warning-end));
+}
+
+.bg-gradient-danger {
+  background: linear-gradient(135deg, var(--gradient-danger-start), var(--gradient-danger-end));
+}
+
+.bg-gradient-neutral {
+  background: linear-gradient(135deg, var(--gradient-neutral-start), var(--gradient-neutral-end));
+}
+
+.bg-gradient-dark {
+  background: linear-gradient(135deg, var(--gradient-dark-bg-start), var(--gradient-dark-bg-end));
+}
+
+.bg-gradient-light {
+  background: #fbfeffff;
+}
+
+/* Rose Velvet Gradient Utility - Simplified for White Theme */
+.bg-gradient-rose-velvet {
+  background: #ffffff;
+}
+
+/* Unified Gradient Button Utilities - All using Primary Blue */
+.btn-gradient-primary,
+.btn-gradient-secondary,
+.btn-gradient-success,
+.btn-gradient-rose-velvet {
+  background: linear-gradient(135deg, var(--gradient-primary-start), var(--gradient-primary-end));
+  color: white;
+  font-weight: 500;
+  transition: all 0.3s ease;
+}
+
+.btn-gradient-primary:hover,
+.btn-gradient-secondary:hover,
+.btn-gradient-success:hover,
+.btn-gradient-rose-velvet:hover {
+  opacity: 0.9;
+  transform: translateY(-2px);
+  box-shadow: 0 10px 20px rgba(3, 105, 161, 0.3);
+}
+
+/* Text Gradient Utility */
+.text-gradient-primary {
+  background: linear-gradient(135deg, var(--gradient-primary-start), var(--gradient-primary-end));
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+.text-gradient-secondary {
+  background: linear-gradient(135deg, var(--gradient-secondary-start), var(--gradient-secondary-end));
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+.text-gradient-rose-velvet {
+  background: linear-gradient(135deg, var(--gradient-rose-velvet-start), var(--gradient-rose-velvet-end));
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+@layer utilities {
+  .text-balance {
+    text-wrap: balance;
+  }
+  
+  /* Hide scrollbar for Chrome, Safari, Edge and Opera */
+  .scrollbar-hide::-webkit-scrollbar,
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+    width: 0px;
+    height: 0px;
+  }
+
+  /* Hide scrollbar for IE, Edge and Firefox */
+  .scrollbar-hide,
+  .no-scrollbar {
+    -ms-overflow-style: none;  /* IE and Edge */
+    scrollbar-width: none;  /* Firefox */
+  }
+}
+
+/* Dark Theme Toggle Utilities */
+.dark-bg-gradient {
+  background: linear-gradient(135deg, #0f172a, #1e293b);
+}
+
+.dark-card-bg {
+  background: #1e293b;
+  color: #e2e8f0;
+}
+
+.dark-text {
+  color: #e2e8f0;
+}
+
+.dark-border {
+  border-color: #334155;
+}
+
+/* Rose Velvet Theme Utilities */
+.rose-velvet-accent {
+  color: #c21e56;
+}
+
+.rose-velvet-light {
+  background: linear-gradient(135deg, var(--gradient-rose-velvet-start), var(--gradient-rose-velvet-end));
+  color: #f3e9ec;
+}
+
+.rose-velvet-card {
+  background: #2b0b1e;
+  border: 1px solid rgba(194,30,86,0.12);
+  box-shadow: 0 6px 30px rgba(0,0,0,0.6);
+  color: #f3e9ec;
+}
+/* Global Beautification: Auto-capitalize headers and important text containers */
+h1, h2, h3, h4, h5, h6,
+.text-capitalize,
+/* Broadly target names, titles and labels which are usually bold/semibold */
+.font-bold,
+.font-semibold,
+/* Common data display containers */
+.patient-name,
+.employee-name {
+  text-transform: capitalize;
+}
+
+/* Global Beautification: Auto-capitalize first letter of each word in inputs */
+input[type="text"]:not(.no-capitalize),
+input[type="search"]:not(.no-capitalize),
+textarea:not(.no-capitalize) {
+  text-transform: capitalize;
+}
+
+/* Ensure placeholder text and and specifically marked technical fields don't look weird */
+input::placeholder,
+textarea::placeholder,
+.no-capitalize,
+.no-capitalize *,
+code,
+pre,
+.patient-id,
+.employee-code {
+  text-transform: none !important;
+}
+
+/* ==========================================================================
+   DEDICATED STYLES FOR SMALL LAPTOPS (1280x600 & Low Height Displays)
+   Ensures zero vertical scrolling on small screens without affecting normal desktops
+   ========================================================================== */
+@media screen and (max-height: 700px), screen and (max-width: 1280px) and (max-height: 750px) {
+  /* Prevent window scrolling for login page */
+  .login-page-root {
+    height: 100vh !important;
+    max-height: 100vh !important;
+    min-height: 0 !important;
+    overflow: hidden !important;
+  }
+
+  /* Left Hero Pane compact adjustments */
+  .login-left-pane {
+    height: 100vh !important;
+    max-height: 100vh !important;
+    min-height: 0 !important;
+    padding: 1.15rem 1.5rem !important;
+    overflow: hidden !important;
+  }
+
+  .login-brand-header {
+    gap: 0.65rem !important;
+  }
+
+  .login-brand-icon {
+    width: 2.25rem !important;
+    height: 2.25rem !important;
+    padding: 0.25rem !important;
+  }
+
+  .login-brand-title {
+    font-size: 1.1rem !important;
+    line-height: 1.2 !important;
+  }
+
+  .login-brand-subtitle {
+    font-size: 0.7rem !important;
+  }
+
+  .login-hero-middle {
+    margin: auto 0 !important;
+    padding: 0.25rem 0 !important;
+  }
+
+  .login-hero-title {
+    font-size: 1.6rem !important;
+    line-height: 1.15 !important;
+  }
+
+  .login-hero-desc {
+    font-size: 0.72rem !important;
+    margin-top: 0.25rem !important;
+    line-height: 1.35 !important;
+  }
+
+  .login-features-list {
+    margin-top: 0.6rem !important;
+    gap: 0.35rem !important;
+  }
+
+  .login-features-list > * + * {
+    margin-top: 0.35rem !important;
+  }
+
+  .login-feature-item {
+    gap: 0.55rem !important;
+  }
+
+  .login-feature-icon {
+    width: 1.85rem !important;
+    height: 1.85rem !important;
+    flex-shrink: 0 !important;
+  }
+
+  .login-feature-icon svg {
+    width: 0.95rem !important;
+    height: 0.95rem !important;
+  }
+
+  .login-feature-title {
+    font-size: 0.75rem !important;
+    line-height: 1.2 !important;
+  }
+
+  .login-feature-desc {
+    font-size: 0.65rem !important;
+  }
+
+  .login-bottom-motto {
+    font-size: 0.7rem !important;
+    padding-top: 0.25rem !important;
+  }
+
+  .login-bottom-wave svg {
+    height: 2.75rem !important;
+  }
+
+  /* Right Sign In Pane compact adjustments */
+  .login-right-pane {
+    height: 100vh !important;
+    max-height: 100vh !important;
+    min-height: 0 !important;
+    padding: 0.75rem 1rem !important;
+    overflow: hidden !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+  }
+
+  .login-card {
+    max-width: 390px !important;
+    padding: 1.15rem 1.5rem !important;
+    margin: auto !important;
+    box-shadow: 0 4px 20px -4px rgba(20, 50, 100, 0.1) !important;
+  }
+
+  .login-lock-badge {
+    width: 2.4rem !important;
+    height: 2.4rem !important;
+    margin-bottom: 0.45rem !important;
+  }
+
+  .login-lock-badge svg {
+    width: 1.2rem !important;
+    height: 1.2rem !important;
+  }
+
+  .login-card-header {
+    margin-bottom: 0.5rem !important;
+  }
+
+  .login-card-title {
+    font-size: 1.25rem !important;
+    line-height: 1.2 !important;
+  }
+
+  .login-card-subtitle {
+    font-size: 0.72rem !important;
+    margin-top: 0.15rem !important;
+  }
+
+  .login-alert-banner {
+    margin-bottom: 0.45rem !important;
+    padding: 0.45rem 0.6rem !important;
+  }
+
+  .login-card-form {
+    margin-top: 0 !important;
+  }
+
+  .login-card-form > * + * {
+    margin-top: 0.4rem !important;
+  }
+
+  .login-field-group {
+    margin-bottom: 0 !important;
+  }
+
+  .login-form-label {
+    font-size: 0.72rem !important;
+    margin-bottom: 0.18rem !important;
+  }
+
+  .login-form-input {
+    padding-top: 0.4rem !important;
+    padding-bottom: 0.4rem !important;
+    font-size: 0.78rem !important;
+    height: 2.15rem !important;
+  }
+
+  .login-forgot-row {
+    padding-top: 0 !important;
+    font-size: 0.72rem !important;
+  }
+
+  .login-submit-btn {
+    padding-top: 0.45rem !important;
+    padding-bottom: 0.45rem !important;
+    font-size: 0.8rem !important;
+    margin-top: 0.35rem !important;
+  }
+
+  .login-divider {
+    margin: 0.4rem 0 !important;
+  }
+
+  .login-support-row {
+    font-size: 0.72rem !important;
+  }
+
+  .login-copyright {
+    font-size: 0.68rem !important;
+    margin-top: 0.4rem !important;
+  }
+}
+

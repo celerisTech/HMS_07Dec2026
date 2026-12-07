@@ -1,0 +1,147 @@
+[
+  {
+    "name": "1. Auth Current Session",
+    "queryCount": 1,
+    "totalDur": 170,
+    "wallTime": 1269,
+    "slowCount": 0
+  },
+  {
+    "name": "2. Dashboard Stats (Cold)",
+    "queryCount": 0,
+    "totalDur": 0,
+    "wallTime": 0,
+    "slowCount": 0,
+    "error": "\nInvalid `prisma.employee.count()` invocation:\n\n{\n  select: {\n    _count: {\n      select: {\n        _all: true\n      }\n    }\n  },\n  where: {\n    isActive: true,\n    ~~~~~~~~\n    role: \"DOCTOR\",\n?   AND?: EmployeeWhereInput | EmployeeWhereInput[],\n?   OR?: EmployeeWhereInput[],\n?   NOT?: EmployeeWhereInput | EmployeeWhereInput[],\n?   id?: StringFilter | String,\n?   employeeCode?: StringFilter | String,\n?   firstName?: StringFilter | String,\n?   lastName?: StringFilter | String,\n?   employeeType?: EnumEmployeeTypeFilter | EmployeeType,\n?   specialization?: StringNullableFilter | String | Null,\n?   qualification?: StringNullableFilter | String | Null,\n?   licenseNumber?: StringNullableFilter | String | Null,\n?   dateOfBirth?: DateTimeNullableFilter | DateTime | Null,\n?   gender?: StringNullableFilter | String | Null,\n?   phone?: StringFilter | String,\n?   email?: StringNullableFilter | String | Null,\n?   address?: StringNullableFilter | String | Null,\n?   city?: StringNullableFilter | String | Null,\n?   state?: StringNullableFilter | String | Null,\n?   pincode?: StringNullableFilter | String | Null,\n?   dateOfJoining?: DateTimeFilter | DateTime,\n?   dateOfLeaving?: DateTimeNullableFilter | DateTime | Null,\n?   employmentStatus?: EnumEmploymentStatusFilter | EmploymentStatus,\n?   salary?: DecimalNullableFilter | Decimal | Null,\n?   photoUrl?: StringNullableFilter | String | Null,\n?   createdAt?: DateTimeFilter | DateTime,\n?   updatedAt?: DateTimeFilter | DateTime,\n?   consultationFee?: DecimalNullableFilter | Decimal | Null,\n?   admissions?: AdmissionListRelationFilter,\n?   appointments?: AppointmentListRelationFilter,\n?   assetAssignments?: AssetAssignmentListRelationFilter,\n?   diagnosticOrders?: DiagnosticOrderListRelationFilter,\n?   availability?: DoctorAvailabilityListRelationFilter,\n?   opVisits?: OPVisitListRelationFilter,\n?   issuedPrescriptions?: OpticalPrescriptionListRelationFilter,\n?   createdFollowUps?: PatientFollowUpListRelationFilter,\n?   doctorNotes?: DoctorNoteListRelationFilter\n  }\n}\n\nUnknown argument `isActive`. Available options are marked with ?."
+  },
+  {
+    "name": "3. Dashboard Analytics (Cold)",
+    "queryCount": 17,
+    "totalDur": 1946,
+    "wallTime": 610,
+    "slowCount": 0
+  },
+  {
+    "name": "4. Patients List (Paginated)",
+    "queryCount": 2,
+    "totalDur": 144,
+    "wallTime": 77,
+    "slowCount": 0
+  },
+  {
+    "name": "5. OP Visits Queue",
+    "queryCount": 2,
+    "totalDur": 157,
+    "wallTime": 82,
+    "slowCount": 0
+  },
+  {
+    "name": "6. OP Visits Stats",
+    "queryCount": 0,
+    "totalDur": 0,
+    "wallTime": 0,
+    "slowCount": 0,
+    "error": "\nInvalid `prisma.oPVisit.count()` invocation:\n\n{\n  select: {\n    _count: {\n      select: {\n        _all: true\n      }\n    }\n  },\n  where: {\n    visitDate: {\n      gte: new Date(\"2026-11-23T18:30:00.000Z\"),\n      lt: new Date(\"2026-11-24T18:30:00.000Z\")\n    },\n    status: \"WAITING\"\n            ~~~~~~~~~\n  }\n}\n\nInvalid value for argument `status`. Expected OPVisitStatus."
+  },
+  {
+    "name": "7. IP Admissions List",
+    "queryCount": 0,
+    "totalDur": 0,
+    "wallTime": 0,
+    "slowCount": 0,
+    "error": "\nInvalid `prisma.admission.findMany()` invocation:\n\n{\n  skip: 0,\n  take: 25,\n  include: {\n    patient: true,\n    ward: true,\n    ~~~~\n    room: true,\n    bed: true,\n?   doctor?: true,\n?   bills?: true,\n?   cashierRequests?: true,\n?   observations?: true,\n?   diagnosticOrders?: true,\n?   dischargeSummaries?: true,\n?   ipConsumables?: true,\n?   ipItems?: true,\n?   ipMedications?: true,\n?   ipProcedures?: true,\n?   ipReturns?: true,\n?   nursingNotes?: true,\n?   doctorNotes?: true\n  },\n  orderBy: {\n    admissionDate: \"desc\"\n  }\n}\n\nUnknown field `ward` for include statement on model `Admission`. Available options are marked with ?."
+  },
+  {
+    "name": "8. IP Dashboard Stats",
+    "queryCount": 8,
+    "totalDur": 552,
+    "wallTime": 74,
+    "slowCount": 0
+  },
+  {
+    "name": "9. IP Active Inpatients",
+    "queryCount": 0,
+    "totalDur": 0,
+    "wallTime": 0,
+    "slowCount": 0,
+    "error": "\nInvalid `prisma.admission.findMany()` invocation:\n\n{\n  where: {\n    status: \"admitted\"\n  },\n  include: {\n    patient: true,\n    room: true,\n    ~~~~\n    bed: true,\n    ward: true,\n?   doctor?: true,\n?   bills?: true,\n?   cashierRequests?: true,\n?   observations?: true,\n?   diagnosticOrders?: true,\n?   dischargeSummaries?: true,\n?   ipConsumables?: true,\n?   ipItems?: true,\n?   ipMedications?: true,\n?   ipProcedures?: true,\n?   ipReturns?: true,\n?   nursingNotes?: true,\n?   doctorNotes?: true\n  },\n  take: 25\n}\n\nUnknown field `room` for include statement on model `Admission`. Available options are marked with ?."
+  },
+  {
+    "name": "10. IP Billing Overview",
+    "queryCount": 4,
+    "totalDur": 294,
+    "wallTime": 225,
+    "slowCount": 0
+  },
+  {
+    "name": "11. OP Billing Overview",
+    "queryCount": 4,
+    "totalDur": 222,
+    "wallTime": 192,
+    "slowCount": 0
+  },
+  {
+    "name": "12. Bills List (General)",
+    "queryCount": 3,
+    "totalDur": 220,
+    "wallTime": 153,
+    "slowCount": 0
+  },
+  {
+    "name": "13. Cashier Summary",
+    "queryCount": 4,
+    "totalDur": 2838,
+    "wallTime": 2853,
+    "slowCount": 1
+  },
+  {
+    "name": "14. Cashier Payment Requests",
+    "queryCount": 2,
+    "totalDur": 161,
+    "wallTime": 83,
+    "slowCount": 0
+  },
+  {
+    "name": "15. Diagnostics Master Tests",
+    "queryCount": 1,
+    "totalDur": 77,
+    "wallTime": 81,
+    "slowCount": 0
+  },
+  {
+    "name": "16. Pharmacy Medicines",
+    "queryCount": 2,
+    "totalDur": 150,
+    "wallTime": 155,
+    "slowCount": 0
+  },
+  {
+    "name": "17. Wards & Rooms",
+    "queryCount": 3,
+    "totalDur": 541,
+    "wallTime": 546,
+    "slowCount": 2
+  },
+  {
+    "name": "18. Ward Beds Status",
+    "queryCount": 1,
+    "totalDur": 98,
+    "wallTime": 101,
+    "slowCount": 0
+  },
+  {
+    "name": "19. Employees Directory",
+    "queryCount": 1,
+    "totalDur": 201,
+    "wallTime": 203,
+    "slowCount": 1
+  },
+  {
+    "name": "20. Hospital Settings & Branding",
+    "queryCount": 0,
+    "totalDur": 0,
+    "wallTime": 0,
+    "slowCount": 0,
+    "error": "Cannot read properties of undefined (reading 'findFirst')"
+  }
+]

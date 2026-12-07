@@ -1,0 +1,2846 @@
+{
+  "ADMIN": {
+    "op_registration": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "op_management": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "doctor_notes": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "op_nurse_triage": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "ip_management": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "ward_management": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "investigation_billing": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "cashier_counter": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "billing_invoices": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "daily_reconciliation": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "medical_packages": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "diagnostic_labs": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "patient_master": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "patient_process_flow": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "patient_followups": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "pharmacy_inventory": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "asset_management": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "infection_control": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "quality_incidents": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "governance_sops": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "patient_grievances": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "dashboard_cards": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "business_summary": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "analytics_trends": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "employee_master": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "user_accounts": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    }
+  },
+  "DOCTOR": {
+    "dashboard_cards": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "business_summary": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "analytics_trends": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_registration": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_nurse_triage": {
+      "view": true,
+      "create": false,
+      "edit": true,
+      "delete": false
+    },
+    "op_management": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "ip_management": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "patient_master": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "doctor_notes": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "patient_followups": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_process_flow": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "billing_invoices": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "investigation_billing": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "cashier_counter": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "daily_reconciliation": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "medical_packages": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "diagnostic_labs": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "pharmacy_inventory": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ward_management": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "asset_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "quality_incidents": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "infection_control": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "governance_sops": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_grievances": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "employee_master": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "user_accounts": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    }
+  },
+  "NURSE": {
+    "dashboard_cards": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "business_summary": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "analytics_trends": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_registration": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_nurse_triage": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "op_management": {
+      "view": true,
+      "create": false,
+      "edit": true,
+      "delete": false
+    },
+    "ip_management": {
+      "view": true,
+      "create": false,
+      "edit": true,
+      "delete": false
+    },
+    "patient_master": {
+      "view": true,
+      "create": false,
+      "edit": true,
+      "delete": false
+    },
+    "doctor_notes": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_followups": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_process_flow": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "billing_invoices": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "investigation_billing": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "cashier_counter": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "daily_reconciliation": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "medical_packages": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "diagnostic_labs": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "pharmacy_inventory": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ward_management": {
+      "view": true,
+      "create": false,
+      "edit": true,
+      "delete": false
+    },
+    "asset_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "quality_incidents": {
+      "view": true,
+      "create": true,
+      "edit": false,
+      "delete": false
+    },
+    "infection_control": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "governance_sops": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_grievances": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "employee_master": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "user_accounts": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    }
+  },
+  "FRONT_DESK": {
+    "dashboard_cards": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "business_summary": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "analytics_trends": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_registration": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "op_nurse_triage": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_management": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "ip_management": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "patient_master": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "doctor_notes": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_followups": {
+      "view": true,
+      "create": true,
+      "edit": false,
+      "delete": false
+    },
+    "patient_process_flow": {
+      "view": true,
+      "create": true,
+      "edit": false,
+      "delete": false
+    },
+    "billing_invoices": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "investigation_billing": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "cashier_counter": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "daily_reconciliation": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "medical_packages": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "diagnostic_labs": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "pharmacy_inventory": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ward_management": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "asset_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "quality_incidents": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "infection_control": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "governance_sops": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_grievances": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "employee_master": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "user_accounts": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    }
+  },
+  "CASHIER": {
+    "dashboard_cards": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "business_summary": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "analytics_trends": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_registration": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_nurse_triage": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_management": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ip_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_master": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "doctor_notes": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_followups": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_process_flow": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "billing_invoices": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "investigation_billing": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "cashier_counter": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "daily_reconciliation": {
+      "view": true,
+      "create": true,
+      "edit": false,
+      "delete": false
+    },
+    "medical_packages": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "diagnostic_labs": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "pharmacy_inventory": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ward_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "asset_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "quality_incidents": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "infection_control": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "governance_sops": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_grievances": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "employee_master": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "user_accounts": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    }
+  },
+  "LAB_SERVICE": {
+    "dashboard_cards": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "business_summary": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "analytics_trends": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_registration": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_nurse_triage": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ip_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_master": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "doctor_notes": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_followups": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_process_flow": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "billing_invoices": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "investigation_billing": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "cashier_counter": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "daily_reconciliation": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "medical_packages": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "diagnostic_labs": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "pharmacy_inventory": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ward_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "asset_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "quality_incidents": {
+      "view": true,
+      "create": true,
+      "edit": false,
+      "delete": false
+    },
+    "infection_control": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "governance_sops": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_grievances": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "employee_master": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "user_accounts": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    }
+  },
+  "WARD_MANAGEMENT": {
+    "dashboard_cards": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "business_summary": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "analytics_trends": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_registration": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_nurse_triage": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ip_management": {
+      "view": true,
+      "create": false,
+      "edit": true,
+      "delete": false
+    },
+    "patient_master": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "doctor_notes": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_followups": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_process_flow": {
+      "view": true,
+      "create": false,
+      "edit": true,
+      "delete": false
+    },
+    "billing_invoices": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "investigation_billing": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "cashier_counter": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "daily_reconciliation": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "medical_packages": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "diagnostic_labs": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "pharmacy_inventory": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ward_management": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "asset_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "quality_incidents": {
+      "view": true,
+      "create": true,
+      "edit": false,
+      "delete": false
+    },
+    "infection_control": {
+      "view": true,
+      "create": true,
+      "edit": false,
+      "delete": false
+    },
+    "governance_sops": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_grievances": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "employee_master": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "user_accounts": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    }
+  },
+  "ASSET_MANAGEMENT": {
+    "dashboard_cards": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "business_summary": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "analytics_trends": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_registration": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_nurse_triage": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ip_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_master": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "doctor_notes": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_followups": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_process_flow": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "billing_invoices": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "investigation_billing": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "cashier_counter": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "daily_reconciliation": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "medical_packages": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "diagnostic_labs": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "pharmacy_inventory": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ward_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "asset_management": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": true
+    },
+    "quality_incidents": {
+      "view": true,
+      "create": true,
+      "edit": false,
+      "delete": false
+    },
+    "infection_control": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "governance_sops": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_grievances": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "employee_master": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "user_accounts": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    }
+  },
+  "BILLING_CLERK": {
+    "dashboard_cards": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "business_summary": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "analytics_trends": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_registration": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_nurse_triage": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_management": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ip_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_master": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "doctor_notes": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_followups": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_process_flow": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "billing_invoices": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "investigation_billing": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "cashier_counter": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "daily_reconciliation": {
+      "view": true,
+      "create": true,
+      "edit": false,
+      "delete": false
+    },
+    "medical_packages": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "diagnostic_labs": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "pharmacy_inventory": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ward_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "asset_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "quality_incidents": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "infection_control": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "governance_sops": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_grievances": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "employee_master": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "user_accounts": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    }
+  },
+  "ACCOUNTANT": {
+    "dashboard_cards": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "business_summary": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "analytics_trends": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_registration": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_nurse_triage": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_management": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ip_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_master": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "doctor_notes": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_followups": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_process_flow": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "billing_invoices": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "investigation_billing": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "cashier_counter": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "daily_reconciliation": {
+      "view": true,
+      "create": true,
+      "edit": false,
+      "delete": false
+    },
+    "medical_packages": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "diagnostic_labs": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "pharmacy_inventory": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ward_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "asset_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "quality_incidents": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "infection_control": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "governance_sops": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_grievances": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "employee_master": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "user_accounts": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    }
+  },
+  "LAB_BLOOD_TEST": {
+    "dashboard_cards": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "business_summary": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "analytics_trends": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_registration": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_nurse_triage": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ip_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_master": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "doctor_notes": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_followups": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_process_flow": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "billing_invoices": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "investigation_billing": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "cashier_counter": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "daily_reconciliation": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "medical_packages": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "diagnostic_labs": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "pharmacy_inventory": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ward_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "asset_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "quality_incidents": {
+      "view": true,
+      "create": true,
+      "edit": false,
+      "delete": false
+    },
+    "infection_control": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "governance_sops": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_grievances": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "employee_master": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "user_accounts": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    }
+  },
+  "LAB_XRAY": {
+    "dashboard_cards": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "business_summary": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "analytics_trends": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_registration": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_nurse_triage": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ip_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_master": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "doctor_notes": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_followups": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_process_flow": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "billing_invoices": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "investigation_billing": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "cashier_counter": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "daily_reconciliation": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "medical_packages": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "diagnostic_labs": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "pharmacy_inventory": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ward_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "asset_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "quality_incidents": {
+      "view": true,
+      "create": true,
+      "edit": false,
+      "delete": false
+    },
+    "infection_control": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "governance_sops": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_grievances": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "employee_master": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "user_accounts": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    }
+  },
+  "LAB_CT_SCAN": {
+    "dashboard_cards": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "business_summary": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "analytics_trends": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_registration": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_nurse_triage": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ip_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_master": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "doctor_notes": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_followups": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_process_flow": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "billing_invoices": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "investigation_billing": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "cashier_counter": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "daily_reconciliation": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "medical_packages": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "diagnostic_labs": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "pharmacy_inventory": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ward_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "asset_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "quality_incidents": {
+      "view": true,
+      "create": true,
+      "edit": false,
+      "delete": false
+    },
+    "infection_control": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "governance_sops": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_grievances": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "employee_master": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "user_accounts": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    }
+  },
+  "LAB_MRI": {
+    "dashboard_cards": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "business_summary": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "analytics_trends": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_registration": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_nurse_triage": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ip_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_master": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "doctor_notes": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_followups": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_process_flow": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "billing_invoices": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "investigation_billing": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "cashier_counter": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "daily_reconciliation": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "medical_packages": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "diagnostic_labs": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "pharmacy_inventory": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ward_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "asset_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "quality_incidents": {
+      "view": true,
+      "create": true,
+      "edit": false,
+      "delete": false
+    },
+    "infection_control": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "governance_sops": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_grievances": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "employee_master": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "user_accounts": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    }
+  },
+  "LAB_ULTRASOUND": {
+    "dashboard_cards": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "business_summary": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "analytics_trends": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_registration": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_nurse_triage": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ip_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_master": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "doctor_notes": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_followups": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_process_flow": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "billing_invoices": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "investigation_billing": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "cashier_counter": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "daily_reconciliation": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "medical_packages": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "diagnostic_labs": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "pharmacy_inventory": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ward_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "asset_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "quality_incidents": {
+      "view": true,
+      "create": true,
+      "edit": false,
+      "delete": false
+    },
+    "infection_control": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "governance_sops": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_grievances": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "employee_master": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "user_accounts": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    }
+  },
+  "LAB_URINE_TEST": {
+    "dashboard_cards": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "business_summary": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "analytics_trends": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_registration": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_nurse_triage": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ip_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_master": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "doctor_notes": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_followups": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_process_flow": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "billing_invoices": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "investigation_billing": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "cashier_counter": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "daily_reconciliation": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "medical_packages": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "diagnostic_labs": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "pharmacy_inventory": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ward_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "asset_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "quality_incidents": {
+      "view": true,
+      "create": true,
+      "edit": false,
+      "delete": false
+    },
+    "infection_control": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "governance_sops": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_grievances": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "employee_master": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "user_accounts": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    }
+  },
+  "LAB_TECHNICIAN": {
+    "dashboard_cards": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "business_summary": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "analytics_trends": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_registration": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_nurse_triage": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ip_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_master": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "doctor_notes": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_followups": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_process_flow": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "billing_invoices": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "investigation_billing": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "cashier_counter": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "daily_reconciliation": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "medical_packages": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "diagnostic_labs": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "pharmacy_inventory": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ward_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "asset_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "quality_incidents": {
+      "view": true,
+      "create": true,
+      "edit": false,
+      "delete": false
+    },
+    "infection_control": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "governance_sops": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_grievances": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "employee_master": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "user_accounts": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    }
+  },
+  "RECEPTIONIST": {
+    "dashboard_cards": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "business_summary": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "analytics_trends": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_registration": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "op_nurse_triage": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "op_management": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "ip_management": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "patient_master": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "doctor_notes": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_followups": {
+      "view": true,
+      "create": true,
+      "edit": false,
+      "delete": false
+    },
+    "patient_process_flow": {
+      "view": true,
+      "create": true,
+      "edit": false,
+      "delete": false
+    },
+    "billing_invoices": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "investigation_billing": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "cashier_counter": {
+      "view": true,
+      "create": true,
+      "edit": true,
+      "delete": false
+    },
+    "daily_reconciliation": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "medical_packages": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "diagnostic_labs": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "pharmacy_inventory": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "ward_management": {
+      "view": true,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "asset_management": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "quality_incidents": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "infection_control": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "governance_sops": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "patient_grievances": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "employee_master": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    },
+    "user_accounts": {
+      "view": false,
+      "create": false,
+      "edit": false,
+      "delete": false
+    }
+  }
+}

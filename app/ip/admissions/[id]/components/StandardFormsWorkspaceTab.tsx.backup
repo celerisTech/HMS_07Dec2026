@@ -1,0 +1,1967 @@
+'use client';
+
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  FileText, Printer, Save, CheckCircle2, AlertCircle, Clock,
+  Search, ShieldCheck, Activity, Stethoscope, Scissors, Droplets,
+  Calendar, User, Check, RefreshCw, ChevronLeft, ChevronRight, ChevronDown, FileCheck, Filter,
+  Sparkles, Layers, AlertTriangle, Baby, CheckSquare, Square,
+  ClipboardCheck, UserCheck, Heart, ArrowRight, Eye, Edit3,
+  Plus, Trash2, Pill, Zap, Star, BookmarkPlus, RotateCcw, X, Lock, PenTool
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { HOSPITAL_FORMS_REGISTRY, FormDefinition, HospitalHeaderConfig } from '@/lib/reports/hospital-forms-registry';
+import { printStandardHospitalForm, generateStandardHospitalFormHtml, FormPatientContext } from '@/lib/reports/form-generator';
+import { CustomFormDefinition } from '@/lib/reports/custom-forms-types';
+import { generateDynamicFormA4Html } from '@/lib/reports/dynamic-form-generator';
+import DynamicFormInteractiveRenderer from '@/app/components/forms/DynamicFormInteractiveRenderer';
+import { getHospitalCurrentTime } from '@/lib/utils/time';
+import InvestigationInlineView from '@/app/components/op/InvestigationInlineView';
+import PrescriptionInlineView from '@/app/components/op/PrescriptionInlineView';
+import { formatDate } from '@/lib/utils/format';
+import { getInitialFormDefaults } from './standard-forms/getInitialFormDefaults';
+import RH007DoctorProgressNotesView from './standard-forms/RH007DoctorProgressNotesView';
+import StopMedicationModal, { StopModalState } from './standard-forms/modals/StopMedicationModal';
+import BedsideSignatureModal, { SignatureModalState } from './standard-forms/modals/BedsideSignatureModal';
+import RH012DrugChartMARView from './standard-forms/RH012DrugChartMARView';
+import { validateVital } from './standard-forms/validateVital';
+import { renderInteractiveFields } from './standard-forms/StandardFormsInteractiveRenderer';
+export { validateVital };
+
+interface StandardFormsWorkspaceTabProps {
+  admissionId: string;
+  admission: any;
+  defaultFormCode?: string;
+  hideSidebar?: boolean;
+  onNavigateForm?: (formCode: string) => void;
+}
+
+// ------------------------------------------------------------------------------------------------
+// LOGICAL CLINICAL CARE-PATHWAY STAGES (STRICT HOSPITAL CHRONOLOGICAL ORDER)
+// ------------------------------------------------------------------------------------------------
+interface ClinicalStage {
+  id: string;
+  label: string;
+  tamilLabel: string;
+  icon: any;
+  color: string;
+  badgeBg: string;
+  formCodes: string[];
+}
+
+const CLINICAL_STAGES: ClinicalStage[] = [
+  {
+    id: 'STAGE_ADMISSION',
+    label: '1. Admission & Consents',
+    tamilLabel: 'சேர்க்கை & சட்ட ஒப்புதல்கள்',
+    icon: ShieldCheck,
+    color: 'text-indigo-600',
+    badgeBg: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+    formCodes: ['RH/001_CARD', 'RH/002', 'RH/015', 'RH/016', 'RH/017', 'RH/028', 'RH/040']
+  },
+  {
+    id: 'STAGE_OT_SURGERY',
+    label: '2. OT & Surgical Suite',
+    tamilLabel: 'அறுவை சிகிச்சை அரங்கு',
+    icon: Scissors,
+    color: 'text-rose-600',
+    badgeBg: 'bg-rose-50 text-rose-700 border-rose-200',
+    formCodes: ['RH/018', 'RH/019', 'RH/020', 'RH/021', 'RH/022', 'RH/023', 'RH/024', 'RH/025', 'RH/026', 'RH/032']
+  },
+  {
+    id: 'STAGE_WARD_MONITORING',
+    label: '3. Inpatient Ward Monitoring',
+    tamilLabel: 'வார்டு கண்காணிப்பு & சிகிச்சை',
+    icon: Activity,
+    color: 'text-teal-600',
+    badgeBg: 'bg-teal-50 text-teal-700 border-teal-200',
+    formCodes: ['RH/006', 'RH/007', 'RH/008', 'RH/009', 'RH/010', 'RH/011', 'RH/012', 'RH/013', 'RH/014', 'RH/030']
+  },
+  {
+    id: 'STAGE_TRANSFUSION_SPECIALIZED',
+    label: '4. Transfusion & Specialized',
+    tamilLabel: 'இரத்தப் பரிமாற்றம் & சிறப்புப் பிரிவு',
+    icon: Droplets,
+    color: 'text-amber-600',
+    badgeBg: 'bg-amber-50 text-amber-700 border-amber-200',
+    formCodes: ['RH/028', 'HEMODIALYSIS_FLOW', 'RH/027', 'RH/034']
+  },
+  {
+    id: 'STAGE_MATERNITY_NEONATAL',
+    label: '5. Maternity & Neonatal',
+    tamilLabel: 'மகப்பேறு & பச்சிளங்குழந்தை',
+    icon: Baby,
+    color: 'text-pink-600',
+    badgeBg: 'bg-pink-50 text-pink-700 border-pink-200',
+    formCodes: ['RH/001', 'RH/033', 'RH/035']
+  },
+  {
+    id: 'STAGE_EMERGENCY_MLC',
+    label: '6. Emergency & Medico-Legal (MLC)',
+    tamilLabel: 'விபத்து & அவசர சிகிச்சை (MLC)',
+    icon: AlertTriangle,
+    color: 'text-orange-600',
+    badgeBg: 'bg-orange-50 text-orange-700 border-orange-200',
+    formCodes: ['RH/039', 'POLICE_INTIMATION', 'WOUND_CERTIFICATE', 'RH/000', 'RH/005A', 'RH/005B']
+  },
+  {
+    id: 'STAGE_MRD_DISCHARGE',
+    label: '7. MRD, Certificates & Clearance',
+    tamilLabel: 'வெளியேற்றம் & மருத்துவச் சான்றிதழ்கள்',
+    icon: FileCheck,
+    color: 'text-emerald-600',
+    badgeBg: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    formCodes: ['RH/036', 'RH/037', 'RH/038']
+  }
+];
+
+// Contextual trigger badge explaining exactly WHEN this form is needed in the hospital
+export const FORM_TRIGGER_MAP: Record<string, { trigger: string; badge: string }> = {
+  'RH/001_CARD': { trigger: 'Mandatory on Admission (IP Face Sheet)', badge: 'bg-emerald-50 text-emerald-800 border-emerald-300' },
+  'RH/002': { trigger: 'Mandatory on Admission (General Consent)', badge: 'bg-emerald-50 text-emerald-800 border-emerald-300' },
+  'RH/015': { trigger: 'High-Risk / ICU Escalation Only', badge: 'bg-amber-50 text-amber-800 border-amber-300' },
+  'RH/016': { trigger: 'Pre-Operative / Surgical Cases Only', badge: 'bg-rose-50 text-rose-800 border-rose-300' },
+  'RH/017': { trigger: 'Pre-Anaesthetic Consent (PAC)', badge: 'bg-rose-50 text-rose-800 border-rose-300' },
+  'RH/028': { trigger: 'Blood & Component Transfusion Only', badge: 'bg-red-50 text-red-800 border-red-300' },
+  'RH/040': { trigger: 'DAMA / LAMA Exit Declaration', badge: 'bg-purple-50 text-purple-800 border-purple-300' },
+  'RH/018': { trigger: 'Ward-to-OT Handover Protocol', badge: 'bg-blue-50 text-blue-800 border-blue-300' },
+  'RH/019': { trigger: 'Intraoperative WHO Safety Protocol', badge: 'bg-blue-50 text-blue-800 border-blue-300' },
+  'RH/020': { trigger: 'OT Holding Bay Pre-Induction Check', badge: 'bg-blue-50 text-blue-800 border-blue-300' },
+  'RH/021': { trigger: 'Pre-Anaesthetic Evaluation (PAC)', badge: 'bg-blue-50 text-blue-800 border-blue-300' },
+  'RH/022': { trigger: 'Intraoperative Anaesthesia Timeline', badge: 'bg-blue-50 text-blue-800 border-blue-300' },
+  'RH/023': { trigger: 'Surgeon Operative Procedure Notes', badge: 'bg-blue-50 text-blue-800 border-blue-300' },
+  'RH/024': { trigger: 'PACU Recovery Room Record', badge: 'bg-blue-50 text-blue-800 border-blue-300' },
+  'RH/025': { trigger: 'OT-to-Ward Return Handover Checklist', badge: 'bg-blue-50 text-blue-800 border-blue-300' },
+  'RH/026': { trigger: 'PACU Discharge Readiness Score (≥9)', badge: 'bg-blue-50 text-blue-800 border-blue-300' },
+  'RH/032': { trigger: 'Intraoperative Sponge & Needle Counts', badge: 'bg-blue-50 text-blue-800 border-blue-300' },
+  'RH/006': { trigger: 'Ward Admission Exam (First 2 Hours)', badge: 'bg-teal-50 text-teal-800 border-teal-300' },
+  'RH/007': { trigger: 'Daily Doctor Rounds Progress Notes', badge: 'bg-teal-50 text-teal-800 border-teal-300' },
+  'RH/008': { trigger: 'Ward Nurse Initial Bedside Assessment', badge: 'bg-teal-50 text-teal-800 border-teal-300' },
+  'RH/009': { trigger: '24/7 Nursing Shift Progress Notes', badge: 'bg-teal-50 text-teal-800 border-teal-300' },
+  'RH/010': { trigger: 'Critical / Hourly Vitals Monitoring', badge: 'bg-teal-50 text-teal-800 border-teal-300' },
+  'RH/011': { trigger: 'Daily Graphic TPR Vitals Sheet', badge: 'bg-teal-50 text-teal-800 border-teal-300' },
+  'RH/012': { trigger: 'Daily Medication Administration Record (MAR)', badge: 'bg-teal-50 text-teal-800 border-teal-300' },
+  'RH/013': { trigger: '24-Hour Fluid Balance (Intake / Output)', badge: 'bg-teal-50 text-teal-800 border-teal-300' },
+  'RH/014': { trigger: 'Diabetic Blood Sugar & Insulin Tracking', badge: 'bg-teal-50 text-teal-800 border-teal-300' },
+  'RH/030': { trigger: 'Serial Diagnostic & Lab Results Log', badge: 'bg-teal-50 text-teal-800 border-teal-300' },
+  'HEMODIALYSIS_FLOW': { trigger: 'Dialysis Unit Parameters & Flow Chart', badge: 'bg-amber-50 text-amber-800 border-amber-300' },
+  'RH/027': { trigger: 'Day Care Surgeries & Ambulatory Care', badge: 'bg-amber-50 text-amber-800 border-amber-300' },
+  'RH/034': { trigger: 'Infertility Workup & Follicular Study', badge: 'bg-amber-50 text-amber-800 border-amber-300' },
+  'RH/001': { trigger: 'Post-Delivery Neonatal Case Sheet Only', badge: 'bg-pink-50 text-pink-800 border-pink-300' },
+  'RH/033': { trigger: 'Antenatal Pregnancy Trimester Records', badge: 'bg-pink-50 text-pink-800 border-pink-300' },
+  'RH/035': { trigger: 'Childhood Immunization Schedule (IAP)', badge: 'bg-pink-50 text-pink-800 border-pink-300' },
+  'RH/039': { trigger: 'Medico-Legal (MLC) & Trauma Cases Only', badge: 'bg-orange-50 text-orange-800 border-orange-300' },
+  'POLICE_INTIMATION': { trigger: 'Statutory Police Station Dispatch Foil', badge: 'bg-orange-50 text-orange-800 border-orange-300' },
+  'WOUND_CERTIFICATE': { trigger: 'Medico-Legal Wound Certificate', badge: 'bg-orange-50 text-orange-800 border-orange-300' },
+  'RH/036': { trigger: 'Discharge Sick Leave Medical Certificate', badge: 'bg-emerald-50 text-emerald-800 border-emerald-300' },
+  'RH/037': { trigger: 'Fitness to Resume Duty Certificate', badge: 'bg-emerald-50 text-emerald-800 border-emerald-300' },
+  'RH/038': { trigger: 'MRD Case Sheet Audit (On Discharge)', badge: 'bg-emerald-50 text-emerald-800 border-emerald-300' }
+};
+
+function toDatetimeLocalString(val: any): string {
+  if (!val) return '';
+  if (typeof val !== 'string') return '';
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(val)) {
+    return val.slice(0, 16);
+  }
+  const dmyMatch = val.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:\s+(?:at\s+)?(\d{1,2}):(\d{2}))?/i);
+  if (dmyMatch) {
+    const day = dmyMatch[1].padStart(2, '0');
+    const month = dmyMatch[2].padStart(2, '0');
+    const year = dmyMatch[3];
+    const hour = (dmyMatch[4] || '00').padStart(2, '0');
+    const min = (dmyMatch[5] || '00').padStart(2, '0');
+    return `${year}-${month}-${day}T${hour}:${min}`;
+  }
+  const dateObj = new Date(val);
+  if (!isNaN(dateObj.getTime())) {
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${dateObj.getFullYear()}-${pad(dateObj.getMonth() + 1)}-${pad(dateObj.getDate())}T${pad(dateObj.getHours())}:${pad(dateObj.getMinutes())}`;
+  }
+  return '';
+}
+
+
+// Clinical vital signs validation helpers extracted to standard-forms/validateVital.ts
+
+export default function StandardFormsWorkspaceTab({
+  admissionId,
+  admission,
+  defaultFormCode,
+  hideSidebar = false,
+  onNavigateForm,
+}: StandardFormsWorkspaceTabProps) {
+  const [selectedStageId, setSelectedStageId] = useState<string>('STAGE_WARD_MONITORING');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedFormCode, setSelectedFormCode] = useState(defaultFormCode || 'RH/009');
+
+  useEffect(() => {
+    if (defaultFormCode && defaultFormCode !== selectedFormCode) {
+      setSelectedFormCode(defaultFormCode);
+    }
+  }, [defaultFormCode]);
+  const [savedFormsMap, setSavedFormsMap] = useState<Record<string, any>>({});
+  const [customForms, setCustomForms] = useState<CustomFormDefinition[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [hospitalBranding, setHospitalBranding] = useState<HospitalHeaderConfig | undefined>(undefined);
+
+  // Fetch dynamic hospital branding configuration
+  useEffect(() => {
+    fetch('/api/hospital/branding')
+      .then(r => r.json())
+      .then(res => {
+        if (res.success && res.data) {
+          const d = res.data;
+          setHospitalBranding({
+            hospitalName: d.hospitalName || 'RITHEESH HOSPITAL',
+            hospitalTamilName: d.hospitalTamilName || 'ரித்தீஷ் மருத்துவமனை',
+            addressLine1: d.address || 'No. 113/28, Mysore Trunk Road, SRN Lane, VIP Nagar',
+            addressLine2: d.addressLine2 || 'Rangasamuthiram, Sathyamangalam, Erode - 638 402',
+            phone1: d.phone || '04295 224544',
+            phone2: d.emergencyPhone || '94421 79699',
+            email: d.email || 'ritheeshhospital@gmail.com',
+            nabhText: d.nabhStatus || 'PRE-ACCREDITED',
+            tagline: d.subTitle || 'PRE-ENTRY LEVEL NABH HOSPITAL',
+            logoUrl: d.logoUrl || ''
+          });
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // Fetch custom forms dynamically configured via Hospital Forms Manager
+  useEffect(() => {
+    fetch('/api/clinical/custom-forms')
+      .then(r => r.json())
+      .then(res => {
+        if (res.success && Array.isArray(res.data)) {
+          setCustomForms(res.data);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // Active form working data
+  const [formData, setFormData] = useState<Record<string, any>>({});
+  const [completedBy, setCompletedBy] = useState('');
+  const [doctors, setDoctors] = useState<any[]>([]);
+  const [nurses, setNurses] = useState<any[]>([]);
+  const [employees, setEmployees] = useState<any[]>([]);
+  const [staffDropdown, setStaffDropdown] = useState<'DOCTOR' | 'NURSE' | 'ANAESTHETIST' | null>(null);
+  const [signatureModal, setSignatureModal] = useState<{ role: 'NURSE' | 'DOCTOR' | 'INCHARGE' | 'DUTY_NURSE'; title: string } | null>(null);
+
+  // In-App Discontinue / Adverse Drug Reaction Modal (replaces unsupported window.prompt)
+  const [stopModal, setStopModal] = useState<{
+    isOpen: boolean;
+    medIndex: number;
+    medName: string;
+    source: 'RH007' | 'RH012';
+  } | null>(null);
+  const [stopReason, setStopReason] = useState('Adverse reaction: patient developed allergic rash');
+  const [replacementDrug, setReplacementDrug] = useState('');
+
+  const handleConfirmStopMedication = () => {
+    if (!stopModal) return;
+    const nowStr = `${new Date().toLocaleDateString('en-GB')} ${getHospitalCurrentTime()}`;
+    const doctorName = admission?.doctor ? `Dr. ${admission.doctor.firstName} ${admission.doctor.lastName}` : 'Attending Doctor';
+
+    if (stopModal.source === 'RH007') {
+      const currentPrescriptions = Array.isArray(formData.prescriptions) ? [...formData.prescriptions] : [];
+      if (currentPrescriptions[stopModal.medIndex]) {
+        currentPrescriptions[stopModal.medIndex] = {
+          ...currentPrescriptions[stopModal.medIndex],
+          status: 'STOPPED',
+          stoppedDate: nowStr,
+          stoppedReason: stopReason.trim(),
+          stoppedBy: doctorName,
+          replacementDrug: replacementDrug.trim()
+        };
+        // If replacement drug provided, auto-add as new active order
+        if (replacementDrug.trim()) {
+          currentPrescriptions.push({
+            id: `sub-${Date.now()}`,
+            name: replacementDrug.trim(),
+            dosage: '1 Tab',
+            route: 'Oral',
+            frequency: '1-0-1',
+            duration: '1d',
+            instructions: 'After Food (Replacement for stopped drug)',
+            isTodayOrder: true,
+            prescribedDate: new Date().toLocaleDateString('en-GB'),
+            status: 'ACTIVE'
+          });
+        }
+        const updatedFormData = { ...formData, prescriptions: currentPrescriptions };
+        setFormData(updatedFormData);
+        setSavedFormsMap(prev => ({
+          ...prev,
+          'RH/007': {
+            ...(prev['RH/007'] || {}),
+            parsedData: updatedFormData
+          }
+        }));
+        // Auto-persist immediately so other screens and modals stay consistent
+        fetch('/api/clinical/standard-forms', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            formCode: 'RH/007',
+            formTitle: 'Progress Notes (Daily Rounds)',
+            admissionId,
+            patientId: admission?.patientId || admission?.patient?.id,
+            uhid: admission?.patient?.patientId || 'UHID',
+            formData: updatedFormData,
+            status: 'COMPLETED',
+            completedBy: completedBy || doctorName
+          })
+        }).catch(err => console.error('Auto-save RH/007 stop med failed', err));
+
+        toast.warning(`⛔ ${stopModal.medName} marked as STOPPED due to: ${stopReason.trim()}`);
+      }
+    } else {
+      // RH/012 Drug Chart (MAR)
+      const currentMeds = Array.isArray(formData.medications) ? [...formData.medications] : [];
+      if (currentMeds[stopModal.medIndex]) {
+        currentMeds[stopModal.medIndex] = {
+          ...currentMeds[stopModal.medIndex],
+          status: 'STOPPED',
+          stoppedDate: nowStr,
+          stoppedReason: stopReason.trim(),
+          stoppedBy: doctorName,
+          replacementDrug: replacementDrug.trim()
+        };
+        const updatedFormData = { ...formData, medications: currentMeds };
+        setFormData(updatedFormData);
+        setSavedFormsMap(prev => ({
+          ...prev,
+          'RH/012': {
+            ...(prev['RH/012'] || {}),
+            parsedData: updatedFormData
+          }
+        }));
+        // Auto-persist immediately
+        fetch('/api/clinical/standard-forms', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            formCode: 'RH/012',
+            formTitle: 'Drug Chart (MAR)',
+            admissionId,
+            patientId: admission?.patientId || admission?.patient?.id,
+            uhid: admission?.patient?.patientId || 'UHID',
+            formData: updatedFormData,
+            status: 'COMPLETED',
+            completedBy: completedBy || doctorName
+          })
+        }).catch(err => console.error('Auto-save RH/012 stop med failed', err));
+
+        toast.warning(`⛔ ${stopModal.medName} marked as STOPPED in MAR Drug Chart!`);
+      }
+    }
+    setStopModal(null);
+  };
+
+  // Modals for OP consultation-style Investigation and Prescription screens in Inpatient
+  const [showInvestigationModal, setShowInvestigationModal] = useState(false);
+  const [showPrescriptionModal, setShowPrescriptionModal] = useState(false);
+
+  // Live admission database records (ip_medications & diagnostic orders)
+  const [liveAdmissionMeds, setLiveAdmissionMeds] = useState<any[]>([]);
+  const [liveAdmissionDiags, setLiveAdmissionDiags] = useState<any[]>([]);
+
+  const anaesthetists = useMemo(() => {
+    return doctors.filter(d => {
+      const spec = (d.specialization || '').toLowerCase();
+      return spec.includes('anesth') || spec.includes('anaesth') || spec.includes('critical');
+    });
+  }, [doctors]);
+
+  useEffect(() => {
+    // Fetch active doctors
+    fetch('/api/employees?type=DOCTOR&status=ACTIVE&limit=100')
+      .then(r => r.json())
+      .then(res => {
+        if (res.success && Array.isArray(res.data)) {
+          setDoctors(res.data);
+        }
+      })
+      .catch(() => {});
+
+    // Fetch active staff nurses (NURSE role only)
+    fetch('/api/employees?type=NURSE&status=ACTIVE&limit=100')
+      .then(r => r.json())
+      .then(res => {
+        if (res.success && Array.isArray(res.data)) {
+          const onlyNurses = res.data.filter((e: any) => e.employeeType === 'NURSE');
+          setNurses(onlyNurses.length > 0 ? onlyNurses : res.data);
+        }
+      })
+      .catch(() => {});
+
+    // Fetch all active employees (Auditors, Admins, Clinical Staff)
+    fetch('/api/employees?status=ACTIVE&limit=200')
+      .then(r => r.json())
+      .then(res => {
+        if (res.success && Array.isArray(res.data)) {
+          setEmployees(res.data);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // Fetch hospital branding
+  useEffect(() => {
+    fetch('/api/hospital/branding')
+      .then(r => r.json())
+      .then(res => {
+        if (res.success && res.data) {
+          setHospitalBranding({
+            hospitalName: res.data.hospitalName,
+            hospitalTamilName: res.data.hospitalTamilName || (res.data.hospitalName === 'SARASWATHI HOSPITAL' ? 'சரஸ்வதி மருத்துவமனை' : ''),
+            addressLine1: res.data.address || '',
+            addressLine2: '',
+            phone1: res.data.phone || '',
+            phone2: res.data.emergencyPhone || '',
+            email: res.data.email || '',
+            nabhText: res.data.nabhStatus || 'NABH ACCREDITED',
+            tagline: res.data.subTitle || '',
+            logoUrl: res.data.logoUrl || ''
+          });
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // Fetch live admission orders from DB (medications & diagnostics)
+  const fetchLiveAdmissionOrders = async () => {
+    if (!admissionId) return;
+    try {
+      const [medsRes, diagsRes] = await Promise.all([
+        fetch(`/api/ip/admissions/${admissionId}/medications?fresh=true`),
+        fetch(`/api/ip/admissions/${admissionId}/diagnostics`)
+      ]);
+      if (medsRes.ok) {
+        const medsJson = await medsRes.json();
+        if (Array.isArray(medsJson)) {
+          setLiveAdmissionMeds(medsJson);
+        }
+      }
+      if (diagsRes.ok) {
+        const diagsJson = await diagsRes.json();
+        if (Array.isArray(diagsJson)) {
+          const flatItems: any[] = [];
+          diagsJson.forEach((order: any) => {
+            if (Array.isArray(order.items)) {
+              order.items.forEach((it: any) => {
+                flatItems.push({
+                  id: it.id,
+                  name: it.testName || it.name,
+                  category: it.category || order.category || 'Laboratory',
+                  notes: it.notes || '',
+                  urgency: order.urgency || 'Routine'
+                });
+              });
+            }
+          });
+          setLiveAdmissionDiags(flatItems);
+        }
+      }
+    } catch (e) {
+      console.warn('Could not fetch live admission orders:', e);
+    }
+  };
+
+  // Fetch all saved forms for this admission
+  const fetchSavedForms = async () => {
+    setLoading(true);
+    try {
+      const res = await fetch(`/api/clinical/standard-forms?admissionId=${admissionId}`);
+      if (res.ok) {
+        const json = await res.json();
+        if (json.success && Array.isArray(json.data)) {
+          const map: Record<string, any> = {};
+          json.data.forEach((row: any) => {
+            const parsed = typeof row.formData === 'string' ? JSON.parse(row.formData) : row.formData;
+            map[row.formCode] = {
+              ...row,
+              parsedData: parsed
+            };
+          });
+          setSavedFormsMap(map);
+        }
+      }
+    } catch (e) {
+      console.error('Error fetching saved forms:', e);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchSavedForms();
+    fetchLiveAdmissionOrders();
+  }, [admissionId]);
+
+  // When selected form changes, load saved data or defaults with live DB fallback
+  useEffect(() => {
+    const existing = savedFormsMap[selectedFormCode];
+    if (existing && existing.parsedData) {
+      const merged = { ...existing.parsedData };
+      // For RH/006, ensure all prescriptions from live DB are merged:
+      if (selectedFormCode === 'RH/006') {
+        const currentPrescriptions = Array.isArray(merged.prescriptions) ? merged.prescriptions : [];
+        const existingNames = new Set(currentPrescriptions.map((m: any) => (m.name || m.medicineName || '').toLowerCase().trim()));
+        const missingFromDb: any[] = [];
+        const seenNew = new Set<string>();
+
+        liveAdmissionMeds.forEach((m: any) => {
+          const rawName = (m.medicineName || m.name || '').trim();
+          const cleanKey = rawName.toLowerCase();
+          if (cleanKey && !existingNames.has(cleanKey) && !seenNew.has(cleanKey)) {
+            seenNew.add(cleanKey);
+            missingFromDb.push({
+              id: m.id,
+              name: rawName,
+              dose: m.dosage || m.dose || '',
+              route: m.route || 'Oral',
+              interval: m.frequency || 'Every 8 Hours (Q8H)',
+              duration: m.duration || '0 Days',
+              instructions: m.instructions || '',
+              startDate: m.startDate ? new Date(m.startDate).toLocaleDateString('en-GB') : new Date().toLocaleDateString('en-GB'),
+              prescribedBy: m.prescribedBy || (admission?.doctor ? `Dr. ${admission.doctor.firstName} ${admission.doctor.lastName}` : 'Attending Doctor')
+            });
+          }
+        });
+
+        if (missingFromDb.length > 0) {
+          merged.prescriptions = [...currentPrescriptions, ...missingFromDb];
+        }
+
+        if ((!Array.isArray(merged.investigations) || merged.investigations.length === 0) && liveAdmissionDiags.length > 0) {
+          merged.investigations = liveAdmissionDiags;
+        }
+      }
+
+      // For RH/007 (Daily Doctor Rounds), Today's Round Orders are strictly for TODAY's newly added orders:
+      if (selectedFormCode === 'RH/007') {
+        const todayDateStr = formatDate(new Date());
+        const lastSavedDateStr = merged.roundDate || (existing.updatedAt ? formatDate(existing.updatedAt) : null);
+
+        // If the saved progress note is from a previous day (or roundDate is not today),
+        // today's round active stack starts completely empty:
+        if (!merged.roundDate || merged.roundDate !== todayDateStr) {
+          merged.prescriptions = [];
+          merged.investigations = [];
+          merged.roundDate = todayDateStr;
+        } else if (Array.isArray(merged.prescriptions)) {
+          // Strictly keep only orders that were explicitly created today with isTodayOrder === true
+          merged.prescriptions = merged.prescriptions.filter((m: any) => {
+            const pDate = m.dateStr || m.startDate;
+            return m.isTodayOrder === true && pDate === todayDateStr;
+          });
+          if (Array.isArray(merged.investigations)) {
+            merged.investigations = merged.investigations.filter((t: any) => {
+              const tDate = t.dateStr || t.date || (t.createdAt ? formatDate(t.createdAt) : null);
+              return t.isTodayOrder === true && tDate === todayDateStr;
+            });
+          }
+        }
+      }
+
+      // For RH/012 (Drug Chart), auto-merge any new doctor-prescribed medications so nurse sees them immediately
+      if (selectedFormCode === 'RH/012') {
+        const docMeds = (savedFormsMap['RH/007']?.parsedData?.prescriptions?.length > 0)
+          ? savedFormsMap['RH/007'].parsedData.prescriptions
+          : (savedFormsMap['RH/006']?.parsedData?.prescriptions || []);
+        const sourceMeds = [...docMeds, ...liveAdmissionMeds];
+        const currentMeds = Array.isArray(merged.medications) ? merged.medications : [];
+        const existingNames = new Set(currentMeds.map((m: any) => (m.name || m.medicineName || '').toLowerCase().trim()));
+        const missingMeds: any[] = [];
+        const seenNew = new Set<string>();
+
+        sourceMeds.forEach((m: any, idx: number) => {
+          const rawName = (m.name || m.medicineName || '').trim();
+          const cleanKey = rawName.toLowerCase();
+          if (cleanKey && !existingNames.has(cleanKey) && !seenNew.has(cleanKey)) {
+            seenNew.add(cleanKey);
+            missingMeds.push({
+              id: m.id || `mar-order-${idx + 1}-${Date.now()}`,
+              name: rawName,
+              dose: m.dose || m.dosage || '',
+              route: m.route || 'Oral',
+              frequency: m.interval || m.frequency || 'Every 8 Hours (Q8H)',
+              startDate: m.startDate || new Date().toLocaleDateString('en-GB'),
+              duration: (m.duration && m.duration !== '5 days' && m.duration !== '5 Days' && m.duration !== '5') ? m.duration : '1d',
+              prescribedBy: m.prescribedBy || (admission?.doctor ? `Dr. ${admission.doctor.firstName} ${admission.doctor.lastName}` : 'Attending Doctor'),
+              status: 'ACTIVE',
+              administrations: Array.isArray(m.administrations) ? m.administrations : [],
+              day1: '',
+              day2: '',
+              day3: '',
+              nurseSign: ''
+            });
+          }
+        });
+
+        if (missingMeds.length > 0) {
+          merged.medications = [...currentMeds, ...missingMeds];
+        }
+      }
+
+      setFormData(merged);
+      setCompletedBy(existing.completedBy || '');
+    } else {
+      const defaults = getInitialFormDefaults(selectedFormCode, admission);
+      // For RH/006, auto-populate live DB prescriptions and investigations
+      if (selectedFormCode === 'RH/006') {
+        if (liveAdmissionMeds.length > 0) {
+          defaults.prescriptions = liveAdmissionMeds.map((m: any) => ({
+            id: m.id,
+            name: m.medicineName || m.name,
+            dose: m.dosage || m.dose || '',
+            route: m.route || 'Oral',
+            interval: m.frequency || 'Every 8 Hours (Q8H)',
+            duration: m.duration || '0 Days',
+            instructions: m.instructions || '',
+            startDate: m.startDate ? new Date(m.startDate).toLocaleDateString('en-GB') : new Date().toLocaleDateString('en-GB'),
+            prescribedBy: m.prescribedBy || (admission?.doctor ? `Dr. ${admission.doctor.firstName} ${admission.doctor.lastName}` : 'Attending Doctor')
+          }));
+        }
+        if (liveAdmissionDiags.length > 0) {
+          defaults.investigations = liveAdmissionDiags;
+        }
+      }
+      // For RH/012 (Drug Chart), auto-prefill from doctor prescriptions so nurse sees them immediately
+      if (selectedFormCode === 'RH/012') {
+        const docMeds = (savedFormsMap['RH/007']?.parsedData?.prescriptions?.length > 0)
+          ? savedFormsMap['RH/007'].parsedData.prescriptions
+          : (savedFormsMap['RH/006']?.parsedData?.prescriptions || []);
+        const sourceMeds = [...docMeds, ...liveAdmissionMeds];
+        const seenNew = new Set<string>();
+        const mappedList: any[] = [];
+        sourceMeds.forEach((m: any, idx: number) => {
+          const rawName = (m.name || m.medicineName || '').trim();
+          const cleanKey = rawName.toLowerCase();
+          if (cleanKey && !seenNew.has(cleanKey)) {
+            seenNew.add(cleanKey);
+            mappedList.push({
+              id: m.id || `mar-order-${idx + 1}-${Date.now()}`,
+              name: rawName,
+              dose: m.dose || m.dosage || '',
+              route: m.route || 'Oral',
+              frequency: m.interval || m.frequency || 'Every 8 Hours (Q8H)',
+              startDate: m.startDate || new Date().toLocaleDateString('en-GB'),
+              duration: (m.duration && m.duration !== '5 days' && m.duration !== '5 Days' && m.duration !== '5') ? m.duration : '1d',
+              prescribedBy: m.prescribedBy || (admission?.doctor ? `Dr. ${admission.doctor.firstName} ${admission.doctor.lastName}` : 'Attending Doctor'),
+              status: 'ACTIVE',
+              administrations: Array.isArray(m.administrations) ? m.administrations : [],
+              day1: '',
+              day2: '',
+              day3: '',
+              nurseSign: ''
+            });
+          }
+        });
+        if (mappedList.length > 0) {
+          defaults.medications = mappedList;
+        }
+      }
+      setFormData(defaults);
+      setCompletedBy(admission?.doctor ? `Dr. ${admission.doctor.firstName} ${admission.doctor.lastName}` : 'Duty Medical Officer');
+    }
+  }, [selectedFormCode, savedFormsMap, admission, admissionId, liveAdmissionMeds, liveAdmissionDiags]);
+
+  
+  const handleClearForm = async () => {
+    setSavedFormsMap(prev => {
+      const next = { ...prev };
+      delete next[selectedFormCode];
+      return next;
+    });
+    const blankDefaults = getInitialFormDefaults(selectedFormCode, admission);
+    const clean: Record<string, any> = {};
+    Object.keys(blankDefaults).forEach(k => {
+      if (Array.isArray(blankDefaults[k])) clean[k] = [];
+      else if (typeof blankDefaults[k] === 'boolean') clean[k] = false;
+      else clean[k] = '';
+    });
+    clean.observations = [];
+    clean.entries = [];
+    clean.readings = [];
+    clean.medications = [];
+    clean.tests = [];
+    clean.temp = '';
+    clean.bp = '';
+    clean.pulse = '';
+    clean.rr = '';
+    clean.spo2 = '';
+    setFormData(clean);
+    setCompletedBy('');
+
+    try {
+      if (admissionId && selectedFormCode) {
+        await fetch(`/api/clinical/standard-forms?admissionId=${admissionId}&formCode=${encodeURIComponent(selectedFormCode)}`, {
+          method: 'DELETE'
+        });
+      }
+    } catch (e) {
+      console.warn('Could not delete saved record from DB:', e);
+    }
+
+    toast.info('Form cleared to blank state');
+  };
+
+
+  // Active custom form definition (if selected form is a custom dynamic form)
+  const selectedCustomForm = useMemo(() => {
+    return customForms.find(cf => cf.code.toUpperCase() === selectedFormCode.toUpperCase());
+  }, [customForms, selectedFormCode]);
+
+  const currentFormDef = useMemo(() => {
+    if (selectedCustomForm) {
+      return {
+        code: selectedCustomForm.code,
+        title: selectedCustomForm.title,
+        category: (selectedCustomForm.category as any) || 'INPATIENT_MONITORING',
+        pageCount: selectedCustomForm.pageCount || 1,
+        description: selectedCustomForm.description || '',
+        bilingual: false
+      };
+    }
+    return HOSPITAL_FORMS_REGISTRY.find(f => f.code === selectedFormCode) || HOSPITAL_FORMS_REGISTRY[0];
+  }, [selectedFormCode, selectedCustomForm]);
+
+  const activeClinicalStages = useMemo(() => {
+    return CLINICAL_STAGES.map(stage => {
+      const addedCodes = customForms
+        .filter(cf => (cf.stage || 'STAGE_WARD_MONITORING') === stage.id)
+        .map(cf => cf.code);
+      return {
+        ...stage,
+        formCodes: Array.from(new Set([...stage.formCodes, ...addedCodes]))
+      };
+    });
+  }, [customForms]);
+
+  // Stage lookup for the current form
+  const currentStage = useMemo(() => {
+    return activeClinicalStages.find(s => s.formCodes.includes(selectedFormCode)) || activeClinicalStages[0];
+  }, [selectedFormCode, activeClinicalStages]);
+
+  // Ordered list of forms based on Clinical Stages
+  const orderedFormsList = useMemo(() => {
+    const registryMap = new Map<string, FormDefinition>();
+    HOSPITAL_FORMS_REGISTRY.forEach(f => registryMap.set(f.code, f));
+    customForms.forEach(cf => {
+      registryMap.set(cf.code, {
+        code: cf.code,
+        title: cf.title,
+        category: (cf.category as any) || 'INPATIENT_MONITORING',
+        pageCount: cf.pageCount || 1,
+        description: cf.description || '',
+        bilingual: false
+      });
+    });
+
+    const result: { stage: ClinicalStage; forms: FormDefinition[] }[] = [];
+
+    activeClinicalStages.forEach(stage => {
+      const formsForStage: FormDefinition[] = [];
+      stage.formCodes.forEach(code => {
+        const def = registryMap.get(code);
+        if (def && !formsForStage.some(x => x.code === def.code)) {
+          formsForStage.push(def);
+        }
+      });
+      if (formsForStage.length > 0) {
+        result.push({ stage, forms: formsForStage });
+      }
+    });
+
+    return result;
+  }, [customForms, activeClinicalStages]);
+
+  // Filtered forms based on stage selection and search query
+  const displayedForms = useMemo(() => {
+    const q = searchQuery.toLowerCase().trim();
+
+    return orderedFormsList
+      .filter(section => {
+        if (selectedStageId !== 'ALL' && section.stage.id !== selectedStageId) return false;
+        return true;
+      })
+      .map(section => {
+        const matching = section.forms.filter(f => {
+          if (!q) return true;
+          return (
+            f.code.toLowerCase().includes(q) ||
+            f.title.toLowerCase().includes(q) ||
+            (f.tamilTitle && f.tamilTitle.toLowerCase().includes(q)) ||
+            f.description.toLowerCase().includes(q)
+          );
+        });
+        return {
+          ...section,
+          forms: matching
+        };
+
+
+      })
+      .filter(section => section.forms.length > 0);
+  }, [orderedFormsList, selectedStageId, searchQuery]);
+
+  // Overall completion metrics
+  const totalCompletedCount = useMemo(() => {
+    return Object.keys(savedFormsMap).length;
+  }, [savedFormsMap]);
+
+  const handleSaveForm = async () => {
+    setSaving(true);
+    try {
+      const payload = {
+        formCode: selectedFormCode,
+        formTitle: currentFormDef.title,
+        admissionId,
+        patientId: admission?.patientId || admission?.patient?.id,
+        uhid: admission?.patient?.patientId || 'UHID',
+        formData: selectedFormCode === 'RH/007' ? { ...formData, roundDate: formatDate(new Date()) } : formData,
+        status: 'COMPLETED',
+        completedBy:
+          completedBy ||
+          formData.surgeonName ||
+          formData.operatingSurgeon ||
+          formData.doctorName ||
+          formData.anaesthetistName ||
+          formData.scrubNurseName ||
+          (admission?.doctor ? `Dr. ${admission.doctor.firstName} ${admission.doctor.lastName || ''}`.trim() : '') ||
+          'Clinical Staff'
+      };
+
+
+
+      const res = await fetch('/api/clinical/standard-forms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      if (res.ok) {
+        toast.success(`${selectedFormCode}: Saved to Patient Electronic Medical Record!`);
+        fetchSavedForms();
+      } else {
+        toast.error('Failed to save form');
+      }
+    } catch (err: any) {
+      console.error(err);
+      toast.error('Network error saving form: ' + err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // Keyboard shortcut for quick & fast entry: Ctrl+S / Cmd+S saves the form immediately
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleSaveForm();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectedFormCode, formData, completedBy, admissionId]);
+
+  const buildPatientContext = (): FormPatientContext => {
+    return {
+      patientName: `${admission?.patient?.firstName || ''} ${admission?.patient?.lastName || ''}`.trim() || 'Patient',
+      age: admission?.patient?.age,
+      gender: admission?.patient?.gender,
+      uhid: admission?.patient?.patientId,
+      ipNo: admission?.admissionNumber || admission?.id,
+      wardRoom: `${admission?.ward?.wardName || 'Ward'} / Room ${admission?.roomNumber || ''} Bed ${admission?.bedNumber || ''}`,
+      consultantName: admission?.doctor ? `Dr. ${admission.doctor.firstName} ${admission.doctor.lastName}` : 'Dr. In-Charge',
+      date: new Date().toLocaleDateString('en-GB'),
+      admissionDate: admission?.admissionDate,
+      phone: admission?.patient?.phone || '',
+      address: admission?.patient?.address || '',
+      diagnosis: admission?.diagnosis || ''
+    };
+
+
+  };
+
+
+
+  const handlePrintReplica = () => {
+    try {
+      if (selectedCustomForm) {
+        const html = generateDynamicFormA4Html({
+          formDef: selectedCustomForm,
+          context: buildPatientContext(),
+          hospitalConfig: hospitalBranding,
+          customData: {
+            ...formData,
+            completedBy
+          }
+        });
+        const printWin = window.open('', '_blank', 'width=900,height=950');
+        if (printWin) {
+          printWin.document.open();
+          printWin.document.write(html);
+          printWin.document.close();
+          printWin.focus();
+          setTimeout(() => { printWin.print(); }, 350);
+        }
+        toast.success(`Printing official replica: ${selectedFormCode}`);
+        return;
+      }
+
+      printStandardHospitalForm({
+        formCode: selectedFormCode,
+        context: buildPatientContext(),
+        hospitalConfig: hospitalBranding,
+        customData: {
+          ...formData,
+          completedBy
+        }
+      });
+      toast.success(`Printing official replica: ${selectedFormCode}`);
+    } catch (err: any) {
+      toast.error('Print trigger failed: ' + err.message);
+    }
+  };
+
+
+
+  const isFormSaved = !!savedFormsMap[selectedFormCode];
+  const savedMeta = savedFormsMap[selectedFormCode];
+
+  // Dual view mode: 'entry' (interactive form fields) or 'preview' (live A4 printable replica)
+  const [activeViewMode, setActiveViewMode] = useState<'entry' | 'preview'>('entry');
+  const [previewLanguage, setPreviewLanguage] = useState<'EN' | 'TA' | 'BILINGUAL'>('EN');
+
+  // Real-time A4 document preview HTML
+  const previewHtml = useMemo(() => {
+    try {
+      if (selectedCustomForm) {
+        return generateDynamicFormA4Html({
+          formDef: selectedCustomForm,
+          context: buildPatientContext(),
+          hospitalConfig: hospitalBranding,
+          customData: {
+            ...formData,
+            completedBy
+          }
+        });
+      }
+      return generateStandardHospitalFormHtml({
+        formCode: selectedFormCode,
+        context: buildPatientContext(),
+        hospitalConfig: hospitalBranding,
+        language: previewLanguage,
+        customData: {
+          ...formData,
+          completedBy
+        }
+      });
+    } catch (err: any) {
+      return `<!DOCTYPE html><html><body style="font-family:sans-serif;padding:30px;color:#dc2626;"><h3>Preview Generation Error</h3><p>${err?.message || 'Could not render template.'}</p></body></html>`;
+    }
+  }, [selectedFormCode, formData, completedBy, hospitalBranding, previewLanguage, admission, selectedCustomForm]);
+
+  return (
+    <div className="bg-slate-50 border border-slate-300 rounded-lg shadow-sm overflow-hidden flex flex-col font-sans">
+      {/* Autocomplete datalist for active Doctors */}
+      <datalist id="active-doctors-list">
+        {admission?.doctor && (
+          <option value={`Dr. ${admission.doctor.firstName} ${admission.doctor.lastName || ''}`.trim()} label="★ Admitting Doctor" />
+        )}
+        {doctors.map(d => {
+          const dFull = `Dr. ${d.firstName} ${d.lastName || ''}`.trim();
+          return <option key={`doc-${d.id}`} value={dFull} label={d.specialization ? `${dFull} (${d.specialization})` : dFull} />;
+        })}
+        <option value="Duty Medical Officer (RMO)" />
+        <option value="Casualty Medical Officer (CMO)" />
+        <option value="Consultant Physician" />
+        <option value="Consultant Surgeon" />
+      </datalist>
+
+      {/* Autocomplete datalist for Nurses exclusively */}
+      <datalist id="active-nurses-list">
+        {nurses.map(n => {
+          const nurseFull = `${n.firstName} ${n.lastName || ''}`.trim();
+          return <option key={n.id} value={nurseFull} label={`${nurseFull} (Staff Nurse)`} />;
+        })}
+        <option value="Staff Nurse / Duty Nurse" />
+        <option value="ICU Staff Nurse" />
+        <option value="OT Scrub Nurse" />
+        <option value="PACU Recovery Nurse" />
+      </datalist>
+
+      {/* Autocomplete datalist for Anaesthetists */}
+      <datalist id="active-anaesthetists-list">
+        {anaesthetists.map(a => {
+          const aFull = `Dr. ${a.firstName} ${a.lastName || ''}`.trim();
+          return <option key={`anes-${a.id}`} value={aFull} label={`${aFull} (Anaesthesiologist)`} />;
+        })}
+        {doctors.map(d => {
+          const dFull = `Dr. ${d.firstName} ${d.lastName || ''}`.trim();
+          return <option key={`anes-doc-${d.id}`} value={dFull} label={d.specialization ? `${dFull} (${d.specialization})` : dFull} />;
+        })}
+        <option value="Dr. Duty Anaesthesiologist" />
+        <option value="Dr. On-Call Anaesthetist" />
+      </datalist>
+
+      {/* Autocomplete datalist for MRD Auditors & Hospital Record Officers */}
+      <datalist id="active-auditors-list">
+        {employees.map(e => {
+          const full = `${e.firstName} ${e.lastName || ''}`.trim();
+          return <option key={`aud-${e.id}`} value={full} label={`${full} (${e.employeeType})`} />;
+        })}
+        <option value="MRD Medical Record Officer" />
+        <option value="Senior Medical Record Auditor" />
+        <option value="NABH Quality Audit Officer" />
+        <option value="Medical Superintendent" />
+      </datalist>
+
+      {/* Common Frequency Presets */}
+      <datalist id="frequency-presets-list">
+        <option value="OD (Once Daily)" />
+        <option value="BD (Twice Daily - 1-0-1)" />
+        <option value="TID (Thrice Daily - 1-1-1)" />
+        <option value="QID (Four Times Daily - 1-1-1-1)" />
+        <option value="STAT (Immediately)" />
+        <option value="SOS / PRN (As Needed)" />
+        <option value="HS (At Bedtime)" />
+        <option value="Q4H (Every 4 Hours)" />
+        <option value="Q6H (Every 6 Hours)" />
+        <option value="Q8H (Every 8 Hours)" />
+      </datalist>
+
+      {/* Autocomplete datalist for both Doctors & Nurses */}
+      <datalist id="active-clinical-staff-list">
+        {admission?.doctor && (
+          <option value={`Dr. ${admission.doctor.firstName} ${admission.doctor.lastName || ''}`.trim()} />
+        )}
+        {doctors.map(d => {
+          const dFull = `Dr. ${d.firstName} ${d.lastName || ''}`.trim();
+          return <option key={`cs-doc-${d.id}`} value={dFull} />;
+        })}
+        {nurses.map(n => {
+          const nurseFull = `${n.firstName} ${n.lastName || ''}`.trim();
+          return <option key={`cs-nurse-${n.id}`} value={nurseFull} />;
+        })}
+        <option value="Duty Medical Officer (RMO)" />
+        <option value="Staff Nurse / Duty Nurse" />
+      </datalist>
+      {/* ── Top Clinical Header Bar (Only visible in Master Standard Forms view) ────────────────── */}
+      {!hideSidebar && (
+        <div className="bg-white border-b border-slate-200 px-5 py-3 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-lg bg-teal-700 flex items-center justify-center text-white shadow-xs">
+              <ClipboardCheck size={20} />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-bold text-slate-900 tracking-tight">
+                  NABH Hospital Standard Clinical Forms
+                </h2>
+                <span className="text-[10px] bg-teal-50 text-teal-800 border border-teal-200 px-2 py-0.5 rounded font-bold">
+                  100% Digital Entry
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Care-Pathway ordered documentation &bull; Generates official A4 legal medical records without handwriting
+              </p>
+            </div>
+          </div>
+
+          {/* Action Controls & Completion Meter */}
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <div className="flex items-center gap-1.5 px-3 py-1 bg-slate-100 border border-slate-200 rounded text-xs font-semibold text-slate-700">
+              <CheckCircle2 size={13} className="text-teal-600" />
+              <span>{totalCompletedCount} Form{totalCompletedCount !== 1 ? 's' : ''} Documented</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Main Two-Column Fixed-Height Clinical Workspace ──────────────── */}
+      <div className={`grid grid-cols-1 ${hideSidebar ? 'lg:grid-cols-1' : 'lg:grid-cols-12'} ${hideSidebar ? 'min-h-[720px]' : 'h-[calc(100vh-215px)] min-h-[680px] max-h-[920px]'} bg-white overflow-hidden`}>
+        {/* ── LEFT COLUMN: Compact Fast Form Selector (4 Cols) ───────────── */}
+        {!hideSidebar && (
+          <div className="lg:col-span-4 border-r border-slate-200 bg-slate-50 flex flex-col h-full overflow-hidden">
+          {/* Search Box & Stage Selector */}
+          <div className="p-3 bg-white border-b border-slate-200 shrink-0 space-y-2.5">
+            {/* Search Input with Clear Button */}
+            <div className="relative">
+              <Search className="absolute left-2.5 top-2.5 text-slate-400" size={14} />
+              <input
+                type="text"
+                placeholder="Search form code, title or keyword..."
+                className="w-full pl-8 pr-7 py-1.5 border border-slate-300 rounded text-xs text-slate-800 focus:outline-none focus:ring-1 focus:ring-teal-600 focus:border-teal-600 bg-slate-50 placeholder:text-slate-400"
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2 top-2 text-slate-400 hover:text-slate-600 text-xs font-bold cursor-pointer"
+                  title="Clear search"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+
+            {/* Stage Quick Dropdown Selector */}
+            <div className="flex items-center gap-1.5">
+              <label className="text-[10px] font-bold text-slate-500 uppercase shrink-0">
+                Care Stage:
+              </label>
+              <select
+                value={selectedStageId}
+                onChange={e => setSelectedStageId(e.target.value)}
+                aria-label="Filter forms by clinical stage"
+                className="w-full text-xs font-semibold py-1 px-2 border border-slate-300 rounded bg-white text-slate-800 focus:outline-none focus:ring-1 focus:ring-teal-600 focus:border-teal-600 cursor-pointer"
+              >
+                <option value="ALL">All Clinical Stages (All Forms)</option>
+                {activeClinicalStages.map(s => {
+                  const count = s.formCodes.length;
+                  const savedCount = s.formCodes.filter(c => !!savedFormsMap[c]).length;
+                  return (
+                    <option key={s.id} value={s.id}>
+                      {s.label} ({savedCount}/{count} Saved)
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+
+            {/* Stage Pills Strip */}
+            <div className="flex items-center gap-1 overflow-x-auto pb-0.5 scrollbar-none text-[10px]">
+              <button
+                type="button"
+                onClick={() => setSelectedStageId('ALL')}
+                className={`px-2 py-0.5 rounded font-bold shrink-0 transition cursor-pointer border ${
+                  selectedStageId === 'ALL'
+                    ? 'bg-slate-800 text-white border-slate-800 shadow-2xs'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                All
+              </button>
+              {activeClinicalStages.map(s => {
+                const isSelected = selectedStageId === s.id;
+                const shortName = s.label.split('.')[1]?.trim().split('&')[0]?.trim() || s.label;
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => setSelectedStageId(s.id)}
+                    className={`px-2 py-0.5 rounded font-bold shrink-0 transition cursor-pointer border ${
+                      isSelected
+                        ? 'bg-teal-700 text-white border-teal-800 shadow-2xs'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {shortName}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Compact Forms List with Internal Scrollbar */}
+          <div className="overflow-y-auto flex-1 p-2 space-y-2 divide-y divide-slate-100">
+            {displayedForms.map(section => {
+              const StageIcon = section.stage.icon;
+              return (
+                <div key={section.stage.id} className="pt-2 first:pt-0 space-y-1">
+                  {/* Compact Stage Header */}
+                  <div className="px-2 py-1 flex items-center justify-between text-[11px] font-bold text-slate-600 bg-slate-100/80 rounded">
+                    <div className="flex items-center gap-1.5 truncate">
+                      <StageIcon size={12} className={section.stage.color} />
+                      <span className="truncate">{section.stage.label}</span>
+                    </div>
+                    <span className="text-[10px] text-slate-500 font-mono font-bold shrink-0">
+                      {section.forms.length}
+                    </span>
+                  </div>
+
+                  {/* Compact Form Rows (~38px height) */}
+                  <div className="space-y-1">
+                    {section.forms.map(form => {
+                      const isSelected = form.code === selectedFormCode;
+                      const isSaved = !!savedFormsMap[form.code];
+
+                      return (
+                        <button
+                          key={form.code}
+                          type="button"
+                          onClick={() => setSelectedFormCode(form.code)}
+                          className={`w-full text-left px-2.5 py-1.5 rounded transition flex items-center justify-between gap-2 cursor-pointer border ${
+                            isSelected
+                              ? 'bg-teal-700 text-white border-teal-800 shadow-xs'
+                              : 'bg-white border-slate-200 hover:border-teal-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className={`text-[10px] font-mono font-bold px-1.5 py-0.2 rounded shrink-0 ${
+                                isSelected
+                                  ? 'bg-teal-900/80 text-teal-100 border border-teal-600'
+                                  : 'bg-slate-100 text-slate-700 border border-slate-200'
+                              }`}>
+                                {form.code}
+                              </span>
+                              <span className={`text-xs font-semibold truncate ${isSelected ? 'text-white' : 'text-slate-800'}`} title={form.title}>
+                                {form.title}
+                              </span>
+                            </div>
+                            {FORM_TRIGGER_MAP[form.code] && (
+                              <div className="mt-0.5">
+                                <span className={`text-[9px] font-medium truncate inline-block ${
+                                  isSelected ? 'text-teal-200' : 'text-slate-500'
+                                }`}>
+                                  {FORM_TRIGGER_MAP[form.code].trigger}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            {isSaved ? (
+                              <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded flex items-center gap-0.5 ${
+                                isSelected ? 'bg-emerald-500 text-white' : 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                              }`}>
+                                ✓ Saved
+                              </span>
+                            ) : (
+                              <span className={`text-[9px] font-medium px-1.5 py-0.2 rounded ${
+                                isSelected ? 'text-teal-200' : 'text-slate-400'
+                              }`}>
+                                Pending
+                              </span>
+                            )}
+                            <ChevronRight
+                              size={13}
+                              className={`shrink-0 transition-transform ${isSelected ? 'text-white translate-x-0.5' : 'text-slate-300'}`}
+                            />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+        )}
+
+        {/* ── RIGHT COLUMN: Dual-Mode Medical Workspace ───────────── */}
+        <div className={`${hideSidebar ? 'lg:col-span-1' : 'lg:col-span-8'} bg-white flex flex-col h-full overflow-hidden`}>
+          {/* Quick Inpatient Ward Monitoring Forms Switcher (Only visible in Master Standard Forms view) */}
+          {!hideSidebar && (
+            <div className="bg-slate-100/90 border-b border-slate-200 px-3 py-1.5 flex items-center gap-1.5 overflow-x-auto shrink-0 scrollbar-none">
+              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider shrink-0 flex items-center gap-1 mr-1">
+                <Activity size={12} className="text-teal-600" /> Ward Monitoring:
+              </span>
+              {[
+                { code: 'RH/006', label: 'IP Initial Exam' },
+                { code: 'RH/007', label: 'Doctor Progress' },
+                { code: 'RH/008', label: 'Nurse Bedside Assessment' },
+                { code: 'RH/009', label: 'Nurses Notes (24/7)' },
+                { code: 'RH/010', label: 'Hourly Vitals' },
+                { code: 'RH/011', label: 'Graphic TPR Sheet' },
+                { code: 'RH/012', label: 'Drug Chart (MAR)' },
+                { code: 'RH/013', label: 'Fluid Balance (I/O)' },
+                { code: 'RH/014', label: 'Diabetic Chart' },
+                { code: 'RH/030', label: 'Lab & Diagnostics Log' },
+                ...customForms
+                  .filter(cf => (cf.stage || 'STAGE_WARD_MONITORING') === 'STAGE_WARD_MONITORING')
+                  .map(cf => ({ code: cf.code, label: cf.title }))
+              ].map((f) => {
+                const isCur = selectedFormCode === f.code;
+                const isSaved = !!savedFormsMap[f.code];
+                return (
+                  <button
+                    key={f.code}
+                    type="button"
+                    onClick={() => {
+                      setSelectedFormCode(f.code);
+                      if (onNavigateForm) onNavigateForm(f.code);
+                    }}
+                    className={`px-2 py-0.5 text-xs rounded-full border transition flex items-center gap-1 shrink-0 font-medium cursor-pointer ${
+                      isCur
+                        ? 'bg-teal-700 text-white border-teal-800 font-bold shadow-xs'
+                        : isSaved
+                          ? 'bg-teal-50 text-teal-800 border-teal-200 hover:bg-teal-100'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span className="font-mono text-[10px] font-bold">{f.code}</span>
+                    <span>{f.label}</span>
+                    {isSaved && <CheckCircle2 size={10} className={isCur ? 'text-teal-200' : 'text-teal-600'} />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Active Form Header Strip */}
+          <div className="p-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between flex-wrap gap-2.5 shrink-0">
+            <div className="min-w-0 flex items-center gap-2 flex-wrap">
+              <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-teal-100 text-teal-800 border border-teal-300 shrink-0">
+                {currentFormDef.code}
+              </span>
+              <span className="text-xs font-bold text-slate-900 uppercase truncate">
+                {currentFormDef.title}
+              </span>
+              {isFormSaved ? (
+                <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-300 px-2 py-0.5 rounded flex items-center gap-1 shrink-0">
+                  <CheckCircle2 size={11} />
+                  <span>Saved in EMR ({new Date(savedMeta.updatedAt).toLocaleDateString('en-GB')})</span>
+                </span>
+              ) : (
+                <span className="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-300 px-2 py-0.5 rounded flex items-center gap-1 shrink-0">
+                  <Clock size={11} />
+                  <span>Bedside Entry Pending</span>
+                </span>
+              )}
+            </div>
+
+            {/* Dual Mode Switcher & Quick Actions */}
+            <div className="flex items-center gap-2 flex-wrap">
+              {/* Segmented Mode Toggle: Data Entry vs Live Preview */}
+              <div className="flex items-center p-0.5 bg-slate-200 rounded-md border border-slate-300">
+                <button
+                  type="button"
+                  onClick={() => setActiveViewMode('entry')}
+                  className={`flex items-center gap-1 px-3 py-1 rounded text-xs font-bold transition cursor-pointer ${
+                    activeViewMode === 'entry'
+                      ? 'bg-teal-700 text-white shadow-2xs'
+                      : 'text-slate-700 hover:text-slate-900'
+                  }`}
+                >
+                  <Edit3 size={12} />
+                  <span>Data Entry</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveViewMode('preview')}
+                  className={`flex items-center gap-1 px-3 py-1 rounded text-xs font-bold transition cursor-pointer ${
+                    activeViewMode === 'preview'
+                      ? 'bg-teal-700 text-white shadow-2xs'
+                      : 'text-slate-700 hover:text-slate-900'
+                  }`}
+                >
+                  <Eye size={12} />
+                  <span>Live Preview</span>
+                </button>
+              </div>
+
+              {activeViewMode === 'preview' && (
+                <div className="flex items-center gap-1 text-xs bg-slate-100 px-2 py-0.5 rounded border border-slate-300">
+                  <span className="text-[10px] font-bold text-slate-500 uppercase">Lang:</span>
+                  <select
+                    value={previewLanguage}
+                    onChange={e => setPreviewLanguage(e.target.value as any)}
+                    aria-label="Select preview language"
+                    className="text-xs font-semibold py-0.5 px-1 border border-slate-300 rounded bg-white text-slate-800 focus:outline-none focus:ring-1 focus:ring-teal-600 cursor-pointer"
+                  >
+                    <option value="EN">English</option>
+                    <option value="TA">Tamil (தமிழ்)</option>
+                    <option value="BILINGUAL">Bilingual</option>
+                  </select>
+                </div>
+              )}
+
+              {activeViewMode === 'preview' && selectedFormCode === 'RH/012' && (
+                <div className="flex items-center gap-1 text-xs bg-emerald-50 px-2 py-0.5 rounded border border-emerald-300">
+                  <span className="text-[10px] font-bold text-emerald-800 uppercase">MAR Sheet:</span>
+                  <select
+                    value={formData.activeMarSheet || Math.ceil(parseInt(String(formData.activeMarDay || 'day1').replace(/\D/g, '') || '1', 10) / 4) || 1}
+                    onChange={e => {
+                      const sVal = Number(e.target.value);
+                      setFormData(prev => ({ ...prev, activeMarSheet: sVal }));
+                    }}
+                    aria-label="Select MAR Sheet / Cycle"
+                    className="text-xs font-bold py-0.5 px-1 border border-emerald-300 rounded bg-white text-emerald-900 cursor-pointer focus:ring-1 focus:ring-emerald-500"
+                  >
+                    <option value={1}>Sheet 1 (Days 1 - 4)</option>
+                    <option value={2}>Sheet 2 (Days 5 - 8)</option>
+                    <option value={3}>Sheet 3 (Days 9 - 12)</option>
+                    <option value={4}>Sheet 4 (Days 13 - 16)</option>
+                  </select>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={handlePrintReplica}
+                className="flex items-center gap-1.5 px-3 py-1 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded text-xs font-bold transition shadow-2xs cursor-pointer"
+                title="Print official A4 PDF replica"
+              >
+                <Printer size={13} className="text-slate-600" />
+                <span>Print PDF</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleClearForm}
+                className="flex items-center gap-1.5 px-3 py-1 bg-white hover:bg-rose-50 text-rose-700 hover:text-rose-800 border border-rose-300 rounded text-xs font-bold transition shadow-2xs cursor-pointer"
+                title="Clear all fields in this form"
+              >
+                <RotateCcw size={12} className="text-rose-600" />
+                <span>Clear Form</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleSaveForm}
+                disabled={saving}
+                className="flex items-center gap-1.5 px-3.5 py-1 bg-teal-700 hover:bg-teal-800 text-white rounded text-xs font-bold transition shadow-xs cursor-pointer disabled:opacity-50"
+              >
+                {saving ? <RefreshCw size={12} className="animate-spin" /> : <Save size={12} />}
+                <span>{saving ? 'Saving...' : 'Save'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* VIEW MODE 1: INTERACTIVE DATA ENTRY */}
+          {activeViewMode === 'entry' && (
+            <div className="flex-1 overflow-y-auto flex flex-col">
+              {/* Staff Assignment Bar - Hidden for surgical/OT forms that have their own dedicated Operating Team Sign-off */}
+              {!['RH/019', 'RH/020', 'RH/032', 'RH/018', 'RH/017', 'RH/016'].includes(selectedFormCode) ? (
+                <div className="px-5 py-2.5 bg-slate-100/70 border-b border-slate-200 flex items-center justify-between flex-wrap gap-2 text-xs shrink-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-bold text-slate-700 uppercase text-[11px] whitespace-nowrap">
+                      Attending Doctor / Staff:
+                    </span>
+
+                    {/* Simple Doctor Text Selector */}
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => setStaffDropdown(staffDropdown === 'DOCTOR' ? null : 'DOCTOR')}
+                        className={`text-xs font-bold px-2 py-1 rounded cursor-pointer transition flex items-center gap-1 ${
+                          staffDropdown === 'DOCTOR'
+                            ? 'bg-blue-600 text-white shadow-2xs'
+                            : 'text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200'
+                        }`}
+                        title="Click to select a Doctor"
+                      >
+                        <span>Doctor</span>
+                        <ChevronDown size={12} className={staffDropdown === 'DOCTOR' ? 'rotate-180 transition-transform' : 'transition-transform'} />
+                      </button>
+
+                      {staffDropdown === 'DOCTOR' && (
+                        <>
+                          <div className="fixed inset-0 z-40" onClick={() => setStaffDropdown(null)} />
+                          <div className="absolute top-full left-0 mt-1 w-64 bg-white border border-slate-300 rounded shadow-lg z-50 py-1 text-xs max-h-60 overflow-y-auto">
+                            <div className="px-3 py-1 text-[10px] font-bold text-slate-400 uppercase border-b border-slate-100">
+                              Select Attending Doctor
+                            </div>
+                            {admission?.doctor && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCompletedBy(`Dr. ${admission.doctor.firstName} ${admission.doctor.lastName || ''}`.trim());
+                                  setStaffDropdown(null);
+                                }}
+                                className="w-full text-left px-3 py-1.5 hover:bg-blue-50 text-blue-700 font-bold flex items-center justify-between cursor-pointer border-b border-slate-100"
+                              >
+                                <span>Dr. {admission.doctor.firstName} {admission.doctor.lastName || ''}</span>
+                                <span className="text-[10px] text-blue-600 bg-blue-100 px-1.5 py-0.5 rounded font-bold">Admitting</span>
+                              </button>
+                            )}
+                            {doctors.map(d => {
+                              const dName = `Dr. ${d.firstName} ${d.lastName || ''}`.trim();
+                              return (
+                                <button
+                                  key={d.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setCompletedBy(dName);
+                                    setStaffDropdown(null);
+                                  }}
+                                  className="w-full text-left px-3 py-1.5 hover:bg-slate-100 text-slate-800 font-medium cursor-pointer"
+                                >
+                                  {dName} {d.specialization && <span className="text-slate-500 text-[11px]">({d.specialization})</span>}
+                                </button>
+                              );
+                            })}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCompletedBy('Duty Medical Officer (RMO)');
+                                setStaffDropdown(null);
+                              }}
+                              className="w-full text-left px-3 py-1.5 hover:bg-slate-100 text-slate-700 italic border-t border-slate-100 cursor-pointer"
+                            >
+                              Duty Medical Officer (RMO)
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+
+                    {/* Simple Nurse Text Selector */}
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => setStaffDropdown(staffDropdown === 'NURSE' ? null : 'NURSE')}
+                        className={`text-xs font-bold px-2 py-1 rounded cursor-pointer transition flex items-center gap-1 ${
+                          staffDropdown === 'NURSE'
+                            ? 'bg-teal-600 text-white shadow-2xs'
+                            : 'text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200'
+                        }`}
+                        title="Click to select a Staff Nurse"
+                      >
+                        <span>Nurse</span>
+                        <ChevronDown size={12} className={staffDropdown === 'NURSE' ? 'rotate-180 transition-transform' : 'transition-transform'} />
+                      </button>
+
+                      {staffDropdown === 'NURSE' && (
+                        <>
+                          <div className="fixed inset-0 z-40" onClick={() => setStaffDropdown(null)} />
+                          <div className="absolute top-full left-0 mt-1 w-60 bg-white border border-slate-300 rounded shadow-lg z-50 py-1 text-xs max-h-60 overflow-y-auto">
+                            <div className="px-3 py-1 text-[10px] font-bold text-slate-400 uppercase border-b border-slate-100">
+                              Select Staff Nurse
+                            </div>
+                            {nurses.map(n => {
+                              const nName = `${n.firstName} ${n.lastName || ''}`.trim();
+                              return (
+                                <button
+                                  key={n.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setCompletedBy(`${nName} (Staff Nurse)`);
+                                    setStaffDropdown(null);
+                                  }}
+                                  className="w-full text-left px-3 py-1.5 hover:bg-teal-50 text-slate-800 font-medium flex items-center justify-between cursor-pointer"
+                                >
+                                  <span>{nName}</span>
+                                  <span className="text-[10px] text-teal-600 bg-teal-50 px-1 rounded">Nurse</span>
+                                </button>
+                              );
+                            })}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCompletedBy('Staff Nurse / Duty Nurse');
+                                setStaffDropdown(null);
+                              }}
+                              className="w-full text-left px-3 py-1.5 hover:bg-slate-100 text-slate-700 italic border-t border-slate-100 cursor-pointer"
+                            >
+                              Staff Nurse / Duty Nurse
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+
+                    {/* Simple Anaesthesia Selector */}
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => setStaffDropdown(staffDropdown === 'ANAESTHETIST' ? null : 'ANAESTHETIST')}
+                        className={`text-xs font-bold px-2 py-1 rounded cursor-pointer transition flex items-center gap-1 ${
+                          staffDropdown === 'ANAESTHETIST'
+                            ? 'bg-rose-600 text-white shadow-2xs'
+                            : 'text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200'
+                        }`}
+                        title="Click to select an Anaesthetist"
+                      >
+                        <span>Anaesthesia</span>
+                        <ChevronDown size={12} className={staffDropdown === 'ANAESTHETIST' ? 'rotate-180 transition-transform' : 'transition-transform'} />
+                      </button>
+
+                      {staffDropdown === 'ANAESTHETIST' && (
+                        <>
+                          <div className="fixed inset-0 z-40" onClick={() => setStaffDropdown(null)} />
+                          <div className="absolute top-full left-0 mt-1 w-64 bg-white border border-slate-300 rounded shadow-lg z-50 py-1 text-xs max-h-60 overflow-y-auto">
+                            <div className="px-3 py-1 text-[10px] font-bold text-slate-400 uppercase border-b border-slate-100">
+                              Select Anaesthetist
+                            </div>
+                            {(anaesthetists.length > 0 ? anaesthetists : doctors).map(a => {
+                              const aName = `Dr. ${a.firstName} ${a.lastName || ''}`.trim();
+                              return (
+                                <button
+                                  key={a.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setCompletedBy(`${aName} (Anaesthesiologist)`);
+                                    setStaffDropdown(null);
+                                  }}
+                                  className="w-full text-left px-3 py-1.5 hover:bg-rose-50 text-slate-800 font-medium flex items-center justify-between cursor-pointer"
+                                >
+                                  <span>{aName}</span>
+                                  <span className="text-[10px] text-rose-600 bg-rose-50 px-1 rounded">Anaesth</span>
+                                </button>
+                              );
+                            })}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCompletedBy('Dr. Duty Anaesthesiologist');
+                                setStaffDropdown(null);
+                              }}
+                              className="w-full text-left px-3 py-1.5 hover:bg-slate-100 text-slate-700 italic border-t border-slate-100 cursor-pointer"
+                            >
+                              Dr. Duty Anaesthesiologist
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+
+                    {/* Quick Entry Input with combined autocomplete */}
+                    <div className="relative flex items-center">
+                      <input
+                        type="text"
+                        list="active-clinical-staff-list"
+                        placeholder="Doctor or Staff Nurse Name"
+                        className="font-bold text-slate-900 bg-white border border-slate-300 rounded px-2.5 py-1 text-xs w-56 pr-6 focus:outline-none focus:ring-1 focus:ring-teal-600 shadow-2xs"
+                        value={completedBy}
+                        onChange={e => setCompletedBy(e.target.value)}
+                      />
+                      {completedBy && (
+                        <button
+                          type="button"
+                          onClick={() => setCompletedBy('')}
+                          className="absolute right-1 text-slate-400 hover:text-slate-600 text-xs font-bold px-1 cursor-pointer"
+                          title="Clear field"
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    {currentFormDef.description}
+                  </div>
+                </div>
+              ) : null}
+
+              
+              {/* Form Interactive Fields Content */}
+              <div className="p-5 flex-1 space-y-6">
+                {renderInteractiveFields(
+                  selectedFormCode,
+                  formData,
+                  setFormData,
+                  admission,
+                  doctors,
+                  nurses,
+                  employees,
+                  selectedCustomForm,
+                  () => setShowInvestigationModal(true),
+                  () => setShowPrescriptionModal(true),
+                  savedFormsMap,
+                  (code: string) => setSelectedFormCode(code),
+                  liveAdmissionMeds,
+                  liveAdmissionDiags,
+                  completedBy,
+                  (role: 'NURSE' | 'DOCTOR' | 'INCHARGE' | 'DUTY_NURSE', title: string) => setSignatureModal({ role, title }),
+                  (medIndex: number, medName: string, source: 'RH007' | 'RH012') => {
+                    setStopModal({ isOpen: true, medIndex, medName, source });
+                    setStopReason('Adverse reaction: patient developed allergic rash');
+                    setReplacementDrug('');
+                  }
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* VIEW MODE 2: LIVE A4 PRINTABLE DOCUMENT PREVIEW */}
+          {activeViewMode === 'preview' && (
+            <div className="flex-1 flex flex-col overflow-hidden bg-slate-200/70 p-3">
+              {/* Embedded Document Preview Iframe */}
+              <div className="flex-1 bg-white border border-slate-300 rounded shadow-md overflow-hidden flex flex-col">
+                <iframe
+                  srcDoc={previewHtml}
+                  title={`Live Preview: ${selectedFormCode}`}
+                  className="w-full h-full border-0 bg-white"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* ── Dynamic OP-Style Investigation Modal for Inpatient ── */}
+      {showInvestigationModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-6 animate-in fade-in duration-150">
+          <div className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-7xl max-h-[92vh] flex flex-col overflow-hidden">
+            {/* Modal Header */}
+            <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between border-b border-slate-800 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="p-1.5 bg-indigo-600 rounded text-white shadow-xs">
+                  <Activity size={18} />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold tracking-wide flex items-center gap-2">
+                    <span>🔬 Inpatient Diagnostic & Laboratory Investigations Order</span>
+                    <span className="text-[10px] bg-emerald-500/30 text-emerald-200 border border-emerald-400/40 px-2.5 py-0.5 rounded-full font-mono font-bold">
+                      ⚡ Direct IP Final Billing (No Cashier)
+                    </span>
+                  </h3>
+                  <p className="text-[11px] text-slate-300">
+                    Patient: <strong className="text-white">{admission?.patient?.firstName} {admission?.patient?.lastName || ''}</strong> ({admission?.patient?.patientId || 'UHID'}) &bull; Bed: <span className="text-teal-300 font-semibold">{admission?.bed?.bedNumber || admission?.room?.roomNumber || 'Ward'}</span>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowInvestigationModal(false)}
+                className="text-slate-400 hover:text-white bg-slate-800 hover:bg-slate-700 p-1.5 rounded-lg transition cursor-pointer"
+                title="Close Modal"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Modal Body: Exact OP Investigation View */}
+            <div className="p-4 sm:p-6 overflow-y-auto flex-1 bg-slate-50">
+              <InvestigationInlineView
+                admissionId={admissionId}
+                admission={admission}
+                visit={{
+                  patient: admission?.patient,
+                  doctor: admission?.doctor,
+                  diagnosticOrders: admission?.diagnosticOrders || []
+                }}
+                onRefresh={() => {
+                  fetchSavedForms();
+                }}
+                onSyncInvestigations={async (newTests) => {
+                  const targetFormCode = selectedFormCode || 'RH/006';
+                  const targetTitle = (HOSPITAL_FORMS_REGISTRY as any)[targetFormCode]?.title || targetFormCode;
+                  const existing = Array.isArray(formData.investigations) ? formData.investigations : [];
+                  const existingNames = new Set(existing.map((t: any) => (typeof t === 'string' ? t : t.name).toLowerCase()));
+                  const toAppend = newTests
+                    .filter((t: any) => !existingNames.has((t.testName || t.name || '').toLowerCase()))
+                    .map((t: any) => ({
+                      id: t.id || Date.now().toString() + Math.random().toString(36).slice(2, 6),
+                      name: t.testName || t.name,
+                      category: t.category || 'Laboratory',
+                      urgency: 'Routine',
+                      notes: t.notes || '',
+                      dateStr: formatDate(new Date()),
+                      isTodayOrder: true
+                    }));
+                  const updatedInvestigations = [...existing, ...toAppend];
+                  const updatedFormData = {
+                    ...formData,
+                    investigations: updatedInvestigations
+                  };
+                  setFormData(updatedFormData);
+
+                  // Keep savedFormsMap fresh immediately
+                  setSavedFormsMap(prev => ({
+                    ...prev,
+                    [targetFormCode]: {
+                      ...(prev[targetFormCode] || {}),
+                      admissionId,
+                      formCode: targetFormCode,
+                      formTitle: targetTitle,
+                      parsedData: updatedFormData,
+                      status: 'COMPLETED'
+                    }
+                  }));
+
+                  // Auto-persist active form to DB
+                  try {
+                    await fetch('/api/clinical/standard-forms', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        formCode: targetFormCode,
+                        formTitle: targetTitle,
+                        admissionId,
+                        patientId: admission?.patientId || admission?.patient?.id,
+                        uhid: admission?.patient?.patientId || 'UHID',
+                        formData: updatedFormData,
+                        status: 'COMPLETED',
+                        completedBy: completedBy || (admission?.doctor ? `Dr. ${admission.doctor.firstName} ${admission.doctor.lastName}` : 'Attending Doctor')
+                      })
+                    });
+                  } catch (err) {
+                    console.error(`Auto-save ${targetFormCode} investigations failed`, err);
+                  }
+
+                  fetchLiveAdmissionOrders();
+                  toast.success(`⚡ Saved ${updatedInvestigations.length} investigation(s) to ${targetFormCode} & IP Final Bill!`);
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Dynamic OP-Style Prescription Modal for Inpatient ── */}
+      {showPrescriptionModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-6 animate-in fade-in duration-150">
+          <div className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-7xl max-h-[92vh] flex flex-col overflow-hidden">
+            {/* Modal Header */}
+            <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between border-b border-slate-800 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="p-1.5 bg-teal-600 rounded text-white shadow-xs">
+                  <Pill size={18} />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold tracking-wide flex items-center gap-2">
+                    <span>💊 Inpatient Medication Order & Ward Drug Schedule</span>
+                    <span className="text-[10px] bg-teal-500/30 text-teal-200 border border-teal-400/40 px-2.5 py-0.5 rounded-full font-mono font-bold">
+                      ⚡ Direct IP Final Billing & Drug Chart (No Cashier)
+                    </span>
+                  </h3>
+                  <p className="text-[11px] text-slate-300">
+                    Patient: <strong className="text-white">{admission?.patient?.firstName} {admission?.patient?.lastName || ''}</strong> ({admission?.patient?.patientId || 'UHID'}) &bull; Bed: <span className="text-teal-300 font-semibold">{admission?.bed?.bedNumber || admission?.room?.roomNumber || 'Ward'}</span>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPrescriptionModal(false)}
+                className="text-slate-400 hover:text-white bg-slate-800 hover:bg-slate-700 p-1.5 rounded-lg transition cursor-pointer"
+                title="Close Modal"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Modal Body: Exact OP Prescription View */}
+            <div className="p-4 sm:p-6 overflow-y-auto flex-1 bg-slate-50">
+              <PrescriptionInlineView
+                admissionId={admissionId}
+                admission={admission}
+                patient={admission?.patient}
+                visitStatus={admission?.status || 'ACTIVE'}
+                initialItems={
+                  (Array.isArray(formData.prescriptions) && formData.prescriptions.length > 0)
+                    ? formData.prescriptions
+                    : (savedFormsMap['RH/007']?.parsedData?.prescriptions || savedFormsMap[selectedFormCode]?.parsedData?.prescriptions || [])
+                }
+                visitVitals={{
+                  weight: admission?.weight || formData.weight,
+                  height: admission?.height || formData.height,
+                  bloodPressure: formData.bp,
+                  saturation: formData.spo2,
+                  temperature: formData.temp,
+                  pulseRate: formData.pulse
+                }}
+                patientAllergies={admission?.patient?.allergies ? (Array.isArray(admission.patient.allergies) ? admission.patient.allergies : [{ allergenName: admission.patient.allergies }]) : []}
+                diagnosis={formData.provisionalDiagnosis || ''}
+                onSyncPrescriptions={async (newMeds) => {
+                  const targetFormCode = selectedFormCode || 'RH/006';
+                  const targetTitle = (HOSPITAL_FORMS_REGISTRY as any)[targetFormCode]?.title || targetFormCode;
+                  const mapped = newMeds.map((m: any) => ({
+                    id: m.id || Date.now().toString() + Math.random().toString(36).slice(2, 6),
+                    name: m.name || m.medicineName,
+                    dose: m.dosage || m.dose || '',
+                    route: m.type === 'Injection' ? 'IV' : (m.type === 'IV Infusion' ? 'IV Infusion' : (m.route || 'Oral')),
+                    interval: m.frequency || m.interval || 'Every 8 Hours (Q8H)',
+                    duration: (m.duration || '').replace(/^×\s*/, '') || (m.status === 'STOPPED' ? 'Stopped' : '1 Day (Today)'),
+                    instructions: m.instruction || m.instructions || m.notes || '',
+                    startDate: m.startDate || formatDate(new Date()),
+                    dateStr: m.dateStr || formatDate(new Date()),
+                    isTodayOrder: true,
+                    status: m.status || (m.stoppedReason ? 'STOPPED' : 'ACTIVE'),
+                    stoppedReason: m.stoppedReason,
+                    stoppedDate: m.stoppedDate,
+                    replacementDrug: m.replacementDrug,
+                    prescribedBy: m.prescribedBy || (admission?.doctor ? `Dr. ${admission.doctor.firstName} ${admission.doctor.lastName}` : 'Attending Doctor')
+                  }));
+                  const updatedFormData = {
+                    ...formData,
+                    prescriptions: mapped
+                  };
+                  setFormData(updatedFormData);
+
+                  // Keep savedFormsMap fresh immediately so tab switching never loses data
+                  setSavedFormsMap(prev => ({
+                    ...prev,
+                    [targetFormCode]: {
+                      ...(prev[targetFormCode] || {}),
+                      admissionId,
+                      formCode: targetFormCode,
+                      formTitle: targetTitle,
+                      parsedData: updatedFormData,
+                      status: 'COMPLETED'
+                    }
+                  }));
+
+                  // Auto-persist active form to DB
+                  try {
+                    await fetch('/api/clinical/standard-forms', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        formCode: targetFormCode,
+                        formTitle: targetTitle,
+                        admissionId,
+                        patientId: admission?.patientId || admission?.patient?.id,
+                        uhid: admission?.patient?.patientId || 'UHID',
+                        formData: updatedFormData,
+                        status: 'COMPLETED',
+                        completedBy: completedBy || (admission?.doctor ? `Dr. ${admission.doctor.firstName} ${admission.doctor.lastName}` : 'Attending Doctor')
+                      })
+                    });
+                  } catch (err) {
+                    console.error(`Auto-save ${targetFormCode} prescriptions failed`, err);
+                  }
+
+                  fetchLiveAdmissionOrders();
+                  fetchSavedForms();
+                  toast.success(`⚡ Saved ${mapped.length} prescription(s) to ${targetFormCode} & IP Final Bill!`);
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Discontinue / Adverse Drug Reaction Modal (In-App Dialog - NO window.prompt) ── */}
+      <StopMedicationModal
+        modalState={stopModal}
+        stopReason={stopReason}
+        setStopReason={setStopReason}
+        replacementDrug={replacementDrug}
+        setReplacementDrug={setReplacementDrug}
+        onClose={() => setStopModal(null)}
+        onConfirm={handleConfirmStopMedication}
+      />
+
+      {/* ── Official Bedside E-Signature Canvas Modal ── */}
+      <BedsideSignatureModal
+        modalState={signatureModal}
+        onClose={() => setSignatureModal(null)}
+        onSaveSignature={(dataUrl, role) => {
+          if (role === 'INCHARGE') {
+            setFormData(prev => ({ ...prev, inchargeNurseSignImg: dataUrl }));
+            if (dataUrl) toast.success('✓ Ward Incharge signature captured via mouse pad!');
+          } else if (role === 'DUTY_NURSE' || role === 'NURSE') {
+            setFormData(prev => ({ ...prev, nurseSignImg: dataUrl, dutyNurseSignImg: dataUrl, seniorNurseSignImg: dataUrl }));
+            if (dataUrl) toast.success('✓ Bedside Nurse E-Signature captured for Dose Administration!');
+          } else {
+            setFormData(prev => ({ ...prev, consultantSignImg: dataUrl }));
+            if (dataUrl) toast.success('✓ Consultant signature captured via mouse pad!');
+          }
+        }}
+        savedSignature={
+          signatureModal?.role === 'INCHARGE'
+            ? (formData.inchargeNurseSignImg || '')
+            : signatureModal?.role === 'DUTY_NURSE' || signatureModal?.role === 'NURSE'
+            ? (formData.nurseSignImg || formData.seniorNurseSignImg || '')
+            : formData.consultantSignImg
+        }
+      />
+    </div>
+  );
+}

@@ -1,0 +1,73 @@
+# Dependencies
+node_modules/
+/.pnp
+.pnp.js
+
+# Testing & Coverage
+/coverage
+
+# Next.js build output
+/.next/
+/out/
+
+# Production releases
+/build
+/dist
+/dist-electron
+/release
+/release*
+
+# Environment and sensitive config files
+.env*
+!.env.example
+*.zip
+
+# Database dumps, raw SQL scripts, templates
+Dump*/
+*.sql
+!prisma/migrations-manual/*.sql
+tmp/
+scratch/
+scripts/debug/
+docx_template_extracted/
+.test_doctor_change.js
+public/uploads/
+
+# OS / Misc
+.DS_Store
+*.pem
+*.exe
+*.dmg
+*.AppImage
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+*.log
+
+# Vercel
+.vercel
+
+# TypeScript
+*.tsbuildinfo
+next-env.d.ts
+
+# Prisma generated client & local engine binaries
+prisma/generated/
+prisma/query-engine-windows.exe
+prisma/query_engine-windows.dll.node
+
+# Runtime uploads, logs, and temp files
+uploads/
+logs/
+*.tmp
+
+# Local docs, notes, and scratch directories
+Notes/
+unslop/
+docs/
+decoded_pdf_pages.json
+HMS_NABH_6th_Edition_Gap_Analysis_Documentation.docx
+NABH_Status_Gap_Completed_vs_Pending_Analysis.md
+dev-clean.bat

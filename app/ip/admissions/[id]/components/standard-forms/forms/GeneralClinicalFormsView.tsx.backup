@@ -1,0 +1,2411 @@
+'use client';
+
+import React from 'react';
+import {
+  FileText, Printer, Save, CheckCircle2, AlertCircle, Clock,
+  Search, ShieldCheck, Activity, Stethoscope, Scissors, Droplets,
+  Calendar, User, Check, RefreshCw, ChevronLeft, ChevronRight, ChevronDown, FileCheck, Filter,
+  Sparkles, Layers, AlertTriangle, Baby, CheckSquare, Square,
+  ClipboardCheck, UserCheck, Heart, ArrowRight, Eye, Edit3,
+  Plus, Trash2, Pill, Zap, Star, BookmarkPlus, RotateCcw, X, Lock, PenTool, ArrowUpDown
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { getHospitalCurrentTime } from '@/lib/utils/time';
+import { formatDate } from '@/lib/utils/format';
+import { validateVital } from '../validateVital';
+import QuickActionVitalInput from '../QuickActionVitalInput';
+
+export interface FormProps {
+  code: string;
+  data: Record<string, any>;
+  setData: React.Dispatch<React.SetStateAction<Record<string, any>>>;
+  admission: any;
+  doctors?: any[];
+  nurses?: any[];
+  employees?: any[];
+  onOpenInvestigation?: () => void;
+  onOpenPrescription?: () => void;
+  savedFormsMap?: Record<string, any>;
+  onNavigateToForm?: (code: string) => void;
+  liveAdmissionMeds?: any[];
+  liveAdmissionDiags?: any[];
+  completedBy?: string;
+  onOpenSignatureModal?: (role: 'NURSE' | 'DOCTOR' | 'INCHARGE' | 'DUTY_NURSE', title: string) => void;
+  onOpenStopMedModal?: (medIndex: number, medName: string, source: 'RH007' | 'RH012') => void;
+}
+
+export default function GeneralClinicalFormsView({
+  code,
+  data,
+  setData,
+  admission,
+  doctors = [],
+  nurses = [],
+  employees = [],
+  onOpenInvestigation,
+  onOpenPrescription,
+  savedFormsMap = {},
+  onNavigateToForm,
+  liveAdmissionMeds = [],
+  liveAdmissionDiags = [],
+  completedBy = '',
+  onOpenSignatureModal,
+  onOpenStopMedModal,
+}: FormProps) {
+  const updateField = (key: string, value: any) => {
+    setData(prev => ({ ...prev, [key]: value }));
+  };
+
+  const toggleCheck = (key: string) => {
+    setData(prev => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const selectAllInGroup = (keys: string[], targetVal: boolean = true) => {
+    setData(prev => {
+      const next = { ...prev };
+      keys.forEach(k => { next[k] = targetVal; });
+      return next;
+    });
+  };
+
+  switch (code) {
+    case 'RH/026': {
+      const hasAnyEntry = data.aldrete_activity !== undefined || data.aldrete_resp !== undefined || data.aldrete_circ !== undefined || data.aldrete_conscious !== undefined || data.aldrete_o2 !== undefined;
+      const scoreActivity = parseInt(data.aldrete_activity || '0', 10);
+      const scoreResp = parseInt(data.aldrete_resp || '0', 10);
+      const scoreCirc = parseInt(data.aldrete_circ || '0', 10);
+      const scoreConscious = parseInt(data.aldrete_conscious || '0', 10);
+      const scoreO2 = parseInt(data.aldrete_o2 || '0', 10);
+      const totalAldrete = hasAnyEntry ? (scoreActivity + scoreResp + scoreCirc + scoreConscious + scoreO2) : 0;
+      const isFitForTransfer = totalAldrete >= 9;
+
+      return (
+        <div className="space-y-2">
+          <div className="flex justify-between items-center p-4 bg-white border border-slate-200 rounded-lg shadow-xs">
+            <div>
+              <h4 className="text-xs font-bold text-slate-900 uppercase">PACU Recovery Readiness Assessment (Aldrete 0-10)</h4>
+              <p className="text-[11px] text-slate-500 mt-0.5">Minimum score of 9 is clinically required for post-anesthesia ward transfer</p>
+            </div>
+            <div className={`px-4 py-2 rounded-lg border text-center ${
+              isFitForTransfer ? 'bg-emerald-50 border-emerald-300 text-emerald-800' : 'bg-rose-50 border-rose-300 text-rose-800'
+            }`}>
+              <div className="text-2xl font-black">{totalAldrete} / 10</div>
+              <div className="text-[10px] font-bold uppercase">{isFitForTransfer ? '✓ Fit For Ward Transfer' : '⚠ Retain in PACU'}</div>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            {[
+              {
+                id: 'aldrete_activity',
+                title: '1. Activity (Voluntary Movement)',
+                options: [
+                  { val: '2', label: 'Moves all 4 extremities voluntarily or on command (2)' },
+                  { val: '1', label: 'Moves only 2 extremities (1)' },
+                  { val: '0', label: 'Unable to move extremities / Zero movement (0)' }
+                ]
+              },
+              {
+                id: 'aldrete_resp',
+                title: '2. Respiration',
+                options: [
+                  { val: '2', label: 'Breathes deeply and coughs freely (2)' },
+                  { val: '1', label: 'Dyspnea, shallow or limited breathing (1)' },
+                  { val: '0', label: 'Apneic / requires mechanical ventilation (0)' }
+                ]
+              },
+              {
+                id: 'aldrete_circ',
+                title: '3. Circulation (Blood Pressure Stability)',
+                options: [
+                  { val: '2', label: 'BP within ± 20 mmHg of pre-anesthesia baseline (2)' },
+                  { val: '1', label: 'BP within ± 20–50 mmHg of baseline (1)' },
+                  { val: '0', label: 'BP differs by > 50 mmHg from baseline (0)' }
+                ]
+              },
+              {
+                id: 'aldrete_conscious',
+                title: '4. Consciousness',
+                options: [
+                  { val: '2', label: 'Fully awake, alert, oriented to time and place (2)' },
+                  { val: '1', label: 'Arousable on verbal calling / Somnolent (1)' },
+                  { val: '0', label: 'Unresponsive to verbal stimuli (0)' }
+                ]
+              },
+              {
+                id: 'aldrete_o2',
+                title: '5. Oxygen Saturation (SpO2)',
+                options: [
+                  { val: '2', label: 'Maintains SpO2 > 95% on Room Air (2)' },
+                  { val: '1', label: 'Requires supplemental Oxygen to maintain SpO2 > 90% (1)' },
+                  { val: '0', label: 'SpO2 < 90% even with supplemental Oxygen (0)' }
+                ]
+              }
+            ].map(group => (
+              <div key={group.id} className="p-3 bg-white border border-slate-200 rounded-lg space-y-2">
+                <span className="text-xs font-bold text-slate-800">{group.title}</span>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                  {group.options.map(opt => (
+                    <label
+                      key={opt.val}
+                      className={`p-2.5 rounded border cursor-pointer text-xs flex items-start gap-2 transition ${
+                        data[group.id] === opt.val
+                          ? 'bg-teal-50 border-teal-500 font-bold text-teal-950 shadow-2xs'
+                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name={group.id}
+                        value={opt.val}
+                        checked={data[group.id] === opt.val}
+                        onChange={() => updateField(group.id, opt.val)}
+                        className="mt-0.5 text-teal-700 focus:ring-teal-600"
+                      />
+                      <span>{opt.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // RH/002: MEDICAL CONSENT FORM - IP (GENERAL ADMISSION CONSENT)
+    // -------------------------------------------------------------------------
+    case 'RH/002': {
+      return (
+        <div className="space-y-2">
+          <div className="p-3.5 bg-teal-50 border border-teal-200 rounded-lg text-xs text-teal-900 leading-relaxed">
+            <strong>Mandatory General Medical Consent:</strong> Authorizes medical personnel to conduct necessary investigations, routine medications, nursing monitoring, and emergency life-support procedures during hospital stay.
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="p-4 bg-white border border-slate-200 rounded-lg space-y-3">
+              <h4 className="text-xs font-bold text-slate-800 uppercase">Signatory / Patient Representative</h4>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">Signatory Name</label>
+                <input
+                  type="text"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded text-xs font-semibold text-slate-800"
+                  value={data.signatoryName || `${admission?.patient?.firstName || ''} ${admission?.patient?.lastName || ''}`.trim()}
+                  onChange={e => updateField('signatoryName', e.target.value)}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">Relationship to Patient</label>
+                <select
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded text-xs font-semibold text-slate-800 cursor-pointer"
+                  value={data.relationship || ''}
+                  onChange={e => updateField('relationship', e.target.value)}
+                >
+                  <option value="">Select Relationship...</option>
+                  <option value="Self (Patient)">Self (Patient)</option>
+                  <option value="Father">Father</option>
+                  <option value="Mother">Mother</option>
+                  <option value="Spouse">Spouse</option>
+                  <option value="Son / Daughter">Son / Daughter</option>
+                  <option value="Legal Guardian">Legal Guardian</option>
+                  <option value="Attender">Attender / Relative</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="p-4 bg-white border border-slate-200 rounded-lg space-y-3">
+              <h4 className="text-xs font-bold text-slate-800 uppercase">Hospital Witness & Verification</h4>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">Hospital Witness Name</label>
+                <input
+                  type="text"
+                  list="active-clinical-staff-list"
+                  placeholder="Staff Nurse / Duty Officer"
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded text-xs font-semibold text-slate-800"
+                  value={data.witnessName || ''}
+                  onChange={e => updateField('witnessName', e.target.value)}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">Language Explained In</label>
+                <select
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded text-xs font-semibold text-slate-800 cursor-pointer"
+                  value={data.consentLanguage || ''}
+                  onChange={e => updateField('consentLanguage', e.target.value)}
+                >
+                  <option value="">Select Language...</option>
+                  <option value="Tamil & English">Tamil & English (இருமொழி)</option>
+                  <option value="Tamil">Tamil (தமிழ்)</option>
+                  <option value="English">English</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between">
+            <label className="flex items-center gap-2.5 cursor-pointer text-xs font-bold text-slate-800">
+              <input
+                type="checkbox"
+                checked={data.consentVerified !== false}
+                onChange={() => toggleCheck('consentVerified')}
+                className="rounded text-teal-700 focus:ring-teal-600 cursor-pointer"
+              />
+              <span>Full risks, financial undertakings, hospital rules & rights explained to patient/attender.</span>
+            </label>
+          </div>
+        </div>
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // RH/016: CONSENT FOR SURGERY PROCEDURE (SPECIALIZED SURGICAL CONSENT)
+    // -------------------------------------------------------------------------
+    case 'RH/028': {
+      return (
+        <div className="space-y-2">
+          <div className="p-3.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-950">
+            <strong>Blood & Blood Component Transfusion Authorization:</strong> Validates donor compatibility, cross-matching check, patient consent, and mandatory bedside vital monitoring.
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="p-4 bg-white border border-slate-200 rounded-lg space-y-3">
+              <h4 className="text-xs font-bold text-slate-800 uppercase flex items-center gap-1.5">
+                <Droplets size={13} className="text-red-600" />
+                <span>Transfusion Parameters</span>
+              </h4>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">Blood Component Ordered</label>
+                <select
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded text-xs font-bold text-slate-900 cursor-pointer"
+                  value={data.bt_component || ''}
+                  onChange={e => updateField('bt_component', e.target.value)}
+                >
+                  <option value="">Select Blood Component...</option>
+                  <option value="Packed Red Blood Cells (PRBC)">Packed Red Blood Cells (PRBC)</option>
+                  <option value="Whole Blood">Whole Blood (WB)</option>
+                  <option value="Fresh Frozen Plasma (FFP)">Fresh Frozen Plasma (FFP)</option>
+                  <option value="Platelet Concentrate (RDP / SDP)">Platelet Concentrate (RDP / SDP)</option>
+                  <option value="Cryoprecipitate">Cryoprecipitate</option>
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Blood Bag / Unit No.</label>
+                  <input
+                    type="text"
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded text-xs font-mono font-bold text-slate-900"
+                    value={data.bt_bagNo || ''}
+                    onChange={e => updateField('bt_bagNo', e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Patient Blood Group</label>
+                  <input
+                    type="text"
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded text-xs font-bold text-slate-900"
+                    value={data.bt_bloodGroup || ''}
+                    onChange={e => updateField('bt_bloodGroup', e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">Clinical Indication for Transfusion</label>
+                <input
+                  type="text"
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded text-xs text-slate-800"
+                  value={data.bt_indication || ''}
+                  onChange={e => updateField('bt_indication', e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="p-4 bg-white border border-slate-200 rounded-lg space-y-3">
+              <h4 className="text-xs font-bold text-slate-800 uppercase">Monitoring & Reaction Check</h4>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">15-Minute Vital Signs</label>
+                <input
+                  type="text"
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded text-xs text-slate-800"
+                  value={data.bt_vitals_15min || ''}
+                  onChange={e => updateField('bt_vitals_15min', e.target.value)}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">Post-Transfusion Vital Signs</label>
+                <input
+                  type="text"
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded text-xs text-slate-800"
+                  value={data.bt_vitals_post || ''}
+                  onChange={e => updateField('bt_vitals_post', e.target.value)}
+                />
+              </div>
+
+              <div className="pt-1">
+                <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-emerald-800">
+                  <input
+                    type="checkbox"
+                    checked={data.bt_noReaction !== false}
+                    onChange={() => toggleCheck('bt_noReaction')}
+                    className="rounded text-emerald-700 focus:ring-emerald-600 cursor-pointer"
+                  />
+                  <span>Nil adverse reactions / fever / chills during transfusion.</span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">Transfusion Bedside Notes</label>
+              <textarea
+                className="w-full p-2.5 bg-white border border-slate-300 rounded-lg text-xs min-h-[75px]"
+                value={data.notes || ''}
+                onChange={e => updateField('notes', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">Transfusion Orders & Follow-up</label>
+              <textarea
+                className="w-full p-2.5 bg-white border border-slate-300 rounded-lg text-xs min-h-[75px]"
+                value={data.orders || ''}
+                onChange={e => updateField('orders', e.target.value)}
+              />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // RH/040: DISCHARGE AGAINST MEDICAL ADVICE (DAMA / LAMA)
+    // -------------------------------------------------------------------------
+    case 'RH/001_CARD': {
+      return (
+        <div className="space-y-2">
+          <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-950">
+            <strong>Inpatient Face Sheet & Admission Card:</strong> Front-page legal dossier containing patient demographics, provisional diagnosis, admitted department, and scheme/cash classification.
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="p-4 bg-white border border-slate-200 rounded-lg space-y-3">
+              <h4 className="text-xs font-bold text-slate-800 uppercase">Admission Particulars</h4>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">Admitted From</label>
+                <select
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded text-xs font-bold text-slate-900 cursor-pointer"
+                  value={data.admittedFrom || ''}
+                  onChange={e => updateField('admittedFrom', e.target.value)}
+                >
+                  <option value="">Select Admitted From...</option>
+                  <option value="Emergency Room">Emergency Room (Casualty)</option>
+                  <option value="Outpatient Department (OPD)">Outpatient Department (OPD)</option>
+                  <option value="Direct Transfer">External Hospital Transfer</option>
+                  <option value="Labour Room">Labour Room / Maternity</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">Provisional Diagnosis *</label>
+                <input
+                  type="text"
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded text-xs font-bold text-slate-900"
+                  value={data.provisionalDiagnosis || ''}
+                  onChange={e => updateField('provisionalDiagnosis', e.target.value)}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">Final Diagnosis (On Discharge)</label>
+                <input
+                  type="text"
+                  placeholder="Enter final diagnosis upon discharge"
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded text-xs text-slate-800"
+                  value={data.finalDiagnosis || ''}
+                  onChange={e => updateField('finalDiagnosis', e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="p-4 bg-white border border-slate-200 rounded-lg space-y-3">
+              <h4 className="text-xs font-bold text-slate-800 uppercase">Attender & Administrative Details</h4>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">Primary Attender Name</label>
+                <input
+                  type="text"
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded text-xs text-slate-800"
+                  value={data.attenderName || ''}
+                  onChange={e => updateField('attenderName', e.target.value)}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Billing Scheme</label>
+                  <select
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded text-xs font-semibold text-slate-800 cursor-pointer"
+                    value={data.billingMode || ''}
+                    onChange={e => updateField('billingMode', e.target.value)}
+                  >
+                    <option value="">Select Billing Scheme...</option>
+                    <option value="CASH">Cash / Self-Pay</option>
+                    <option value="INSURANCE / TPA">Insurance / TPA</option>
+                    <option value="GOVT SCHEME">Govt Health Scheme</option>
+                    <option value="CORPORATE">Corporate Tie-up</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">MLC Status</label>
+                  <select
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded text-xs font-semibold text-slate-800 cursor-pointer"
+                    value={data.mlcCase === true ? 'YES' : data.mlcCase === false ? 'NO' : ''}
+                    onChange={e => updateField('mlcCase', e.target.value === 'YES')}
+                  >
+                    <option value="">Select MLC Status...</option>
+                    <option value="NO">Non-MLC (Regular)</option>
+                    <option value="YES">Medico-Legal (MLC)</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">Admission Notes (Reflects in Preview)</label>
+              <textarea
+                className="w-full p-2.5 bg-white border border-slate-300 rounded-lg text-xs min-h-[75px]"
+                value={data.notes || ''}
+                onChange={e => updateField('notes', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">Initial Physician Admission Orders</label>
+              <textarea
+                className="w-full p-2.5 bg-white border border-slate-300 rounded-lg text-xs min-h-[75px]"
+                value={data.orders || ''}
+                onChange={e => updateField('orders', e.target.value)}
+              />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // RH/006: INITIAL ASSESSMENT SHEET - IP (DOCTOR ADMISSION EXAM)
+    // -------------------------------------------------------------------------
+    case 'RH/006': {
+      return (
+        <div className="space-y-2">
+          <div className="px-3 py-1 bg-teal-50 border border-teal-200 rounded text-xs text-teal-950 flex items-center justify-between gap-2 shadow-2xs">
+            <span className="font-bold text-teal-950 uppercase text-[11px]">
+              Inpatient Initial Medical Assessment (NABH 2-Hour Standard)
+            </span>
+            <span className="text-[10px] text-teal-700 font-semibold hidden sm:inline">
+              HPI &bull; Comorbidities &bull; Systemic Exam &bull; Diagnosis &bull; Care Plan
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            <div className="p-2 bg-white border border-slate-200 rounded space-y-1">
+              <h4 className="text-[11px] font-bold text-slate-800 uppercase">1. Chief Complaints & HPI</h4>
+              <textarea
+                className="w-full p-2 bg-slate-50 border border-slate-300 rounded text-xs font-semibold text-slate-900 min-h-[50px] h-[55px] focus:bg-white"
+                placeholder="Presenting complaints, onset, duration..."
+                value={data.chiefComplaints || ''}
+                onChange={e => updateField('chiefComplaints', e.target.value)}
+              />
+            </div>
+
+            <div className="p-2 bg-white border border-slate-200 rounded space-y-1">
+              <h4 className="text-[11px] font-bold text-slate-800 uppercase">2. Past Medical History</h4>
+              <div className="grid grid-cols-2 gap-1.5 text-xs font-semibold text-slate-800">
+                <label className="flex items-center gap-1.5 cursor-pointer p-1.5 bg-slate-50 border rounded text-[11px]">
+                  <input
+                    type="checkbox"
+                    checked={!!data.hasDM}
+                    onChange={() => toggleCheck('hasDM')}
+                    className="rounded text-teal-700"
+                  />
+                  <span>Diabetes (DM)</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer p-1.5 bg-slate-50 border rounded text-[11px]">
+                  <input
+                    type="checkbox"
+                    checked={!!data.hasHTN}
+                    onChange={() => toggleCheck('hasHTN')}
+                    className="rounded text-teal-700"
+                  />
+                  <span>Hypertension (HTN)</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer p-1.5 bg-slate-50 border rounded text-[11px]">
+                  <input
+                    type="checkbox"
+                    checked={!!data.hasCAD}
+                    onChange={() => toggleCheck('hasCAD')}
+                    className="rounded text-teal-700"
+                  />
+                  <span>CAD / Cardiac</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer p-1.5 bg-slate-50 border rounded text-[11px]">
+                  <input
+                    type="checkbox"
+                    checked={!!data.hasAsthma}
+                    onChange={() => toggleCheck('hasAsthma')}
+                    className="rounded text-teal-700"
+                  />
+                  <span>Bronchial Asthma</span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            <div className="p-2 bg-white border border-slate-200 rounded space-y-1">
+              <h4 className="text-[11px] font-bold text-slate-800 uppercase">3. Systemic Examination</h4>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-600 uppercase">CVS & RS</label>
+                  <input
+                    type="text"
+                    placeholder="S1 S2 heard, chest clear..."
+                    className="w-full px-2 py-1 bg-slate-50 border border-slate-300 rounded text-xs"
+                    value={data.cvs || ''}
+                    onChange={e => updateField('cvs', e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-600 uppercase">Abdomen & CNS</label>
+                  <input
+                    type="text"
+                    placeholder="Soft, non-tender, conscious..."
+                    className="w-full px-2 py-1 bg-slate-50 border border-slate-300 rounded text-xs"
+                    value={data.abdomen || ''}
+                    onChange={e => updateField('abdomen', e.target.value)}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="p-2 bg-white border border-slate-200 rounded space-y-1">
+              <h4 className="text-[11px] font-bold text-slate-800 uppercase flex items-center justify-between">
+                <span>4. Provisional Diagnosis</span>
+                <span className="text-[9.5px] bg-teal-50 text-teal-800 border border-teal-200 px-1.5 py-0.2 rounded font-bold">
+                  Doctor Diagnosis
+                </span>
+              </h4>
+              <div>
+                <input
+                  type="text"
+                  placeholder="e.g. Acute Enteric Fever / Acute Appendicitis"
+                  className="w-full px-2.5 py-1 bg-white border border-slate-300 rounded text-xs font-bold text-slate-900 focus:outline-none focus:ring-1 focus:ring-teal-600 shadow-2xs"
+                  value={data.provisionalDiagnosis || ''}
+                  onChange={e => updateField('provisionalDiagnosis', e.target.value)}
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* ── 5. CLINICAL ORDERS & CARE PLAN ── */}
+          <div className="p-2 bg-white border border-slate-200 rounded-lg space-y-2 shadow-2xs">
+            <div className="flex items-center justify-between flex-wrap gap-2 pb-1 border-b border-slate-100">
+              <h4 className="text-[11px] font-bold text-slate-900 uppercase flex items-center gap-1.5">
+                <span className="p-1 bg-teal-50 text-teal-700 rounded border border-teal-200">
+                  <Sparkles size={12} />
+                </span>
+                5. Care Plan: Diagnostic Investigations & Inpatient Prescriptions
+              </h4>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onOpenInvestigation}
+                  className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                >
+                  <Activity size={13} />
+                  <span>🔬 Investigation</span>
+                  {Array.isArray(data.investigations) && data.investigations.length > 0 && (
+                    <span className="ml-1 px-1.5 py-0.2 bg-white text-indigo-700 rounded-full text-[9.5px] font-black">
+                      {data.investigations.length}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onOpenPrescription}
+                  className="px-2.5 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                >
+                  <Pill size={13} />
+                  <span>💊 Prescription</span>
+                  {Array.isArray(data.prescriptions) && data.prescriptions.length > 0 && (
+                    <span className="ml-1 px-1.5 py-0.2 bg-white text-teal-800 rounded-full text-[9.5px] font-black">
+                      {data.prescriptions.length}
+                    </span>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Dynamic Tabular Columns */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
+              {/* Ordered Investigations Box */}
+              <div className="border border-indigo-200 rounded-lg bg-white overflow-hidden shadow-2xs flex flex-col justify-between">
+                <div>
+                  <div className="p-1.5 px-2 bg-gradient-to-r from-indigo-50/90 to-slate-50 border-b border-indigo-200 flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-indigo-950 flex items-center gap-1 uppercase">
+                      <Activity size={12} className="text-indigo-600" />
+                      Ordered Investigations ({Array.isArray(data.investigations) ? data.investigations.length : 0})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onOpenInvestigation}
+                      className="text-[10px] text-indigo-700 hover:text-indigo-900 bg-indigo-100 hover:bg-indigo-200 font-bold px-1.5 py-0.2 rounded border border-indigo-300 transition cursor-pointer flex items-center gap-0.5"
+                    >
+                      <Plus size={10} />
+                      <span>+ Order</span>
+                    </button>
+                  </div>
+
+                  {Array.isArray(data.investigations) && data.investigations.length > 0 ? (
+                    <div className="overflow-x-auto max-h-40 overflow-y-auto">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead className="bg-[#f8fafc] border-b border-slate-300 text-[#b45309] text-[10.5px] uppercase font-bold sticky top-0 z-10 shadow-2xs divide-x divide-slate-200 select-none">
+                          <tr>
+                            <th className="p-1.5 text-center w-7">
+                              <div className="flex items-center justify-center gap-0.5">
+                                <span>#</span>
+                                <ArrowUpDown size={7} className="opacity-40" />
+                              </div>
+                            </th>
+                            <th className="p-1.5 min-w-[130px]">Investigation / Test Name</th>
+                            <th className="p-1.5 text-center w-20">Department</th>
+                            <th className="p-1.5 text-center w-8">Del</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200 bg-white">
+                          {data.investigations.map((t, idx) => {
+                            const name = typeof t === 'string' ? t : (t.testName || t.name || t.service?.name || t.testMaster?.name || 'Laboratory');
+                            const category = typeof t === 'object' ? (t.category || t.department || t.type || 'Laboratory') : 'Laboratory';
+                            return (
+                              <tr
+                                key={idx}
+                                className={`divide-x divide-slate-200 transition-colors ${
+                                  idx % 2 === 0 ? 'bg-[#eef8f1] hover:bg-[#e4f4e8]' : 'bg-white hover:bg-slate-50'
+                                }`}
+                              >
+                                <td className="p-1.5 text-center font-bold text-slate-500">{idx + 1}</td>
+                                <td className="p-1.5 font-bold text-slate-900">{name}</td>
+                                <td className="p-1.5 text-center">
+                                  <span className="px-1 py-0.2 bg-slate-100 text-slate-700 rounded border border-slate-200 text-[10px] font-semibold">
+                                    {category}
+                                  </span>
+                                </td>
+                                <td className="p-1.5 text-center">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const next = data.investigations.filter((_: any, i: number) => i !== idx);
+                                      updateField('investigations', next);
+                                    }}
+                                    className="p-0.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition cursor-pointer"
+                                    title="Remove test"
+                                  >
+                                    <Trash2 size={12} />
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <div className="p-2.5 text-center bg-slate-50/50">
+                      <p className="text-[11px] text-slate-500">No investigations ordered yet.</p>
+                    </div>
+                  )}
+                </div>
+
+                <div className="text-[10px] text-indigo-700 bg-indigo-50/80 px-2 py-1 rounded-b-lg border-t border-indigo-200 flex items-center gap-1">
+                  <Zap size={10} className="text-indigo-600 shrink-0" />
+                  <span>Mapped to <strong>RH/030 Laboratory & Diagnostics Log</strong></span>
+                </div>
+              </div>
+
+              {/* Prescribed Inpatient Medications Tabular Box */}
+              <div className="border border-teal-200 rounded-lg bg-white overflow-hidden shadow-2xs flex flex-col justify-between">
+                <div>
+                  <div className="p-1.5 px-2 bg-gradient-to-r from-teal-50/90 to-slate-50 border-b border-teal-200 flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-teal-950 flex items-center gap-1 uppercase">
+                      <Pill size={12} className="text-teal-600" />
+                      Prescribed Inpatient Medications ({Array.isArray(data.prescriptions) ? data.prescriptions.length : 0})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onOpenPrescription}
+                      className="text-[10px] text-teal-700 hover:text-teal-900 bg-teal-100 hover:bg-teal-200 font-bold px-1.5 py-0.2 rounded border border-teal-300 transition cursor-pointer flex items-center gap-0.5"
+                    >
+                      <Plus size={10} />
+                      <span>+ Prescribe</span>
+                    </button>
+                  </div>
+
+                  {Array.isArray(data.prescriptions) && data.prescriptions.length > 0 ? (
+                    <div className="overflow-x-auto max-h-40 overflow-y-auto">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead className="bg-[#f8fafc] border-b border-slate-300 text-[#b45309] text-[10.5px] uppercase font-bold sticky top-0 z-10 shadow-2xs divide-x divide-slate-200 select-none">
+                          <tr>
+                            <th className="p-1.5 text-center w-7">
+                              <div className="flex items-center justify-center gap-0.5">
+                                <span>#</span>
+                                <ArrowUpDown size={7} className="opacity-40" />
+                              </div>
+                            </th>
+                            <th className="p-1.5 min-w-[130px]">Medicine Name</th>
+                            <th className="p-1.5 text-center w-16">Dose</th>
+                            <th className="p-1.5 text-center w-14">Route</th>
+                            <th className="p-1.5 text-center w-16">Freq</th>
+                            <th className="p-1.5 text-center w-8">Del</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200 bg-white">
+                          {data.prescriptions.map((m, idx) => {
+                            const name = m.name || m.medicineName || 'Medication';
+                            const dose = m.dosage || m.dose || '—';
+                            const interval = m.frequency || m.interval || 'Q8H';
+                            const route = m.route || 'Oral';
+                            return (
+                              <tr
+                                key={idx}
+                                className={`divide-x divide-slate-200 transition-colors ${
+                                  idx % 2 === 0 ? 'bg-[#eef8f1] hover:bg-[#e4f4e8]' : 'bg-white hover:bg-slate-50'
+                                }`}
+                              >
+                                <td className="p-1.5 text-center font-bold text-slate-500">{idx + 1}</td>
+                                <td className="p-1.5 font-bold text-slate-900">
+                                  <div>{name}</div>
+                                  {(m.instructions || m.instruction) && (
+                                    <div className="text-[9.5px] text-slate-500 font-normal">{m.instructions || m.instruction}</div>
+                                  )}
+                                </td>
+                                <td className="p-1.5 text-center font-semibold text-slate-700">{dose}</td>
+                                <td className="p-1.5 text-center text-[10px] text-slate-600">{route}</td>
+                                <td className="p-1.5 text-center font-mono font-bold text-teal-800 bg-teal-50/30 text-[10px]">
+                                  {interval}
+                                </td>
+                                <td className="p-1.5 text-center">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const next = data.prescriptions.filter((_: any, i: number) => i !== idx);
+                                      updateField('prescriptions', next);
+                                    }}
+                                    className="p-0.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition cursor-pointer"
+                                    title="Remove prescription"
+                                  >
+                                    <Trash2 size={12} />
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <div className="p-2.5 text-center bg-slate-50/50">
+                      <p className="text-[11px] text-slate-500">No medications prescribed yet.</p>
+                    </div>
+                  )}
+                </div>
+
+                <div className="text-[10px] text-teal-700 bg-teal-50/80 px-2 py-1 rounded-b-lg border-t border-teal-200 flex items-center gap-1">
+                  <Zap size={10} className="text-teal-600 shrink-0" />
+                  <span>Auto-syncs to <strong>RH/012 Drug Chart (MAR)</strong> for nurse dose execution</span>
+                </div>
+              </div>
+
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // RH/007: DOCTOR PROGRESS NOTES (DAILY ROUNDS)
+    // -------------------------------------------------------------------------
+    case 'RH/009': {
+      const docFormMeds = (savedFormsMap['RH/007']?.parsedData?.prescriptions?.length > 0)
+        ? savedFormsMap['RH/007'].parsedData.prescriptions
+        : (savedFormsMap['RH/006']?.parsedData?.prescriptions || []);
+      const combinedMedMap = new Map();
+      [...docFormMeds, ...(liveAdmissionMeds || [])].forEach((m: any) => {
+        const name = (m.name || m.medicineName || '').trim();
+        const key = name.toLowerCase();
+        if (key && !combinedMedMap.has(key)) {
+          combinedMedMap.set(key, { ...m, name: name || m.medicineName });
+        }
+      });
+      const docPrescriptions = Array.from(combinedMedMap.values());
+      const docDiagnosis = savedFormsMap['RH/006']?.parsedData?.provisionalDiagnosis || admission?.diagnosis || '';
+
+      return (
+        <div className="space-y-2">
+          {/* Compact Top Nursing Bar & Handover Toolbar */}
+          <div className="px-2.5 py-1 bg-teal-50/80 border border-teal-200 rounded text-xs text-teal-950 flex flex-wrap items-center justify-between gap-1.5 shadow-2xs">
+            <div className="flex items-center gap-2 flex-wrap min-w-0">
+              <span className="font-bold uppercase text-[11px] text-teal-900 flex items-center gap-1 shrink-0">
+                <FileText size={13} className="text-teal-700" />
+                <span>24/7 Ward Nursing Notes & Handover</span>
+              </span>
+              {docPrescriptions.length > 0 && (
+                <div className="flex items-center gap-1.5 text-[11px] text-slate-700 truncate max-w-xl">
+                  <span className="font-bold text-teal-950 shrink-0">· Orders ({docPrescriptions.length}):</span>
+                  <span className="truncate text-slate-600">
+                    {docPrescriptions.map((m: any) => `${m.name || m.medicineName} (${m.dose || m.dosage || ''})`).join(', ')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const summary = `Doctor Orders Noted: Diagnosis: ${docDiagnosis || 'Acute evaluation'}. Active Meds: ${docPrescriptions.map((m: any) => `${m.name || m.medicineName} ${m.dose || m.dosage || ''} (${m.interval || m.frequency || 'Q8H'})`).join(', ')}. Patient under continuous ward observation; scheduled doses administered per RH/012 MAR chart.`;
+                      const currentNotes = data.nursingCareNotes || data.notes || '';
+                      const nextNotes = currentNotes ? `${currentNotes}\n\n${summary}` : summary;
+                      updateField('nursingCareNotes', nextNotes);
+                      updateField('notes', nextNotes);
+                      toast.success('Copied active Doctor Orders into shift note!');
+                    }}
+                    className="px-1.5 py-0.5 bg-white hover:bg-teal-100 text-teal-800 border border-teal-300 rounded font-bold text-[10px] shadow-2xs cursor-pointer shrink-0"
+                    title="Click to copy active orders into notes"
+                  >
+                    + Copy into Note
+                  </button>
+                </div>
+              )}
+            </div>
+            {onNavigateToForm && (
+              <button
+                type="button"
+                onClick={() => onNavigateToForm('RH/012')}
+                className="px-2 py-0.5 bg-teal-700 hover:bg-teal-800 text-white rounded text-[11px] font-bold flex items-center gap-1 cursor-pointer shadow-2xs shrink-0"
+              >
+                <Pill size={11} />
+                <span>Open RH/012 MAR</span>
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+            <div className="p-1.5 px-2.5 bg-slate-50 border border-slate-200 rounded space-y-0.5">
+              <label className="text-[10px] font-bold text-slate-500 uppercase">Duty Shift</label>
+              <select
+                className="w-full p-1 border border-slate-300 rounded text-xs font-bold bg-white text-slate-800"
+                value={data.shift || ''}
+                onChange={e => updateField('shift', e.target.value)}
+              >
+                <option value="">Select Shift...</option>
+                <option value="MORNING SHIFT">Morning Shift (7:00 AM - 2:00 PM)</option>
+                <option value="EVENING SHIFT">Evening Shift (2:00 PM - 9:00 PM)</option>
+                <option value="NIGHT SHIFT">Night Shift (9:00 PM - 7:00 AM)</option>
+              </select>
+            </div>
+            <div className="p-1.5 px-2.5 bg-slate-50 border border-slate-200 rounded space-y-0.5">
+              <label className="text-[10px] font-bold text-slate-500 uppercase">Arrival Mode / Mobility</label>
+              <input
+                type="text"
+                placeholder="e.g. Walking / Wheelchair / Bedridden"
+                className="w-full p-1 border border-slate-300 rounded text-xs font-semibold bg-white text-slate-800"
+                value={data.arrivalMode || ''}
+                onChange={e => updateField('arrivalMode', e.target.value)}
+              />
+            </div>
+            <div className="p-1.5 px-2.5 bg-slate-50 border border-slate-200 rounded space-y-0.5">
+              <label className="text-[10px] font-bold text-slate-500 uppercase">Pain Score (0 - 10)</label>
+              <input
+                type="text"
+                placeholder="0 = No pain, 10 = Severe"
+                className="w-full p-1 border border-slate-300 rounded text-xs font-bold text-slate-900 bg-white"
+                value={data.painScore || ''}
+                onChange={e => updateField('painScore', e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between mb-0.5">
+              <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wide">
+                1. Focus / Clinical Observation & Patient Condition
+              </label>
+              <span className="text-[10px] text-slate-400">Shift progress & clinical status</span>
+            </div>
+            <textarea
+              rows={2}
+              className="w-full border border-slate-300 rounded p-2 text-xs font-medium text-slate-900 focus:ring-1 focus:ring-teal-600 focus:border-teal-600 outline-none transition-all placeholder:text-slate-400 min-h-[52px] bg-slate-50/40"
+              placeholder="Describe patient status, vitals review, complaints, wound condition, or behavior..."
+              value={data.nursingCareNotes || data.notes || ''}
+              onChange={e => {
+                updateField('nursingCareNotes', e.target.value);
+                updateField('notes', e.target.value);
+              }}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            <div>
+              <label className="block text-[10.5px] font-bold text-slate-700 uppercase tracking-wider mb-0.5">
+                2. Nursing Interventions & Treatment Administered
+              </label>
+              <input
+                type="text"
+                placeholder="e.g., IV fluid started, dressing changed, analgesics given per MAR"
+                className="w-full px-2.5 py-1 bg-white border border-slate-300 rounded text-xs font-medium text-slate-900 focus:outline-none focus:ring-1 focus:ring-teal-600"
+                value={data.interventions || ''}
+                onChange={e => updateField('interventions', e.target.value)}
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10.5px] font-bold text-slate-700 uppercase tracking-wider mb-0.5">
+                3. Patient Response / Handover Status
+              </label>
+              <input
+                type="text"
+                placeholder="e.g., Pain subsided, sleeping comfortably, handover given to evening nurse"
+                className="w-full px-2.5 py-1 bg-white border border-slate-300 rounded text-xs font-medium text-slate-900 focus:outline-none focus:ring-1 focus:ring-teal-600"
+                value={data.patientResponse || ''}
+                onChange={e => updateField('patientResponse', e.target.value)}
+              />
+            </div>
+          </div>
+
+          {/* Quick Clinical Templates - Compact Chips */}
+          <div className="pt-0.5 space-y-1">
+            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Quick Clinical Templates:</span>
+            <div className="flex flex-wrap gap-1">
+              {[
+                'Patient is stable, alert, and oriented to time, place, and person.',
+                'Slept well throughout the shift. No complaints of pain or nausea.',
+                'Mild pain reported at surgical site; analgesic administered as ordered.',
+                'Vital signs monitored and found within target limits. Chest clear.',
+                'Tolerating prescribed oral intake well. No abdominal distension.',
+                'Wound surgical dressing inspected; clean, dry, and intact.',
+                'Ambulated in the room with minimal nurse assistance.',
+                'IV line patent and functional; no local erythema or extravasation.'
+              ].map(t => (
+                <button
+                  key={t}
+                  type="button"
+                  title={t}
+                  onClick={() => {
+                    const cur = data.nursingCareNotes || data.notes || '';
+                    const updated = cur ? `${cur}\n${t}` : t;
+                    updateField('nursingCareNotes', updated);
+                    updateField('notes', updated);
+                  }}
+                  className="text-[10.5px] px-2 py-0.5 bg-slate-100 hover:bg-teal-50 text-slate-700 hover:text-teal-900 rounded border border-slate-200 hover:border-teal-300 transition-colors font-medium cursor-pointer truncate max-w-[280px]"
+                >
+                  {t}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // RH/012: DRUG CHART (MAR) - Extracted to standard-forms/RH012DrugChartMARView.tsx
+    // -------------------------------------------------------------------------
+    case 'RH/000':
+    case 'RH/005A':
+    case 'RH/005B': {
+      const isPediatric = code === 'RH/005A';
+      return (
+        <div className="space-y-2">
+          <div className="p-3 bg-red-50 border border-red-200 rounded-lg flex items-center justify-between gap-3 text-xs">
+            <span className="font-bold text-red-950 uppercase">
+              {isPediatric ? 'Emergency Pediatric Initial Assessment & Triage' : 'Emergency Adult Initial Assessment & Triage (NABH COP.3)'}
+            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] font-bold uppercase text-slate-600">Triage Level:</span>
+              <select
+                className="px-2 py-0.5 rounded text-xs font-bold border border-red-300 bg-white text-red-800"
+                value={data.triageCategory || ''}
+                onChange={e => updateField('triageCategory', e.target.value)}
+              >
+                <option value="">Select Triage Level...</option>
+                <option value="RED">RED - Resuscitation (Immediate P1)</option>
+                <option value="YELLOW">YELLOW - Emergent (Within 15m P2)</option>
+                <option value="GREEN">GREEN - Non-Urgent (P3)</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Emergency Bedside Vitals Strip */}
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+            <span className="text-xs font-bold text-slate-800 uppercase">Emergency Bedside Baseline Vitals</span>
+            <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600">BP (mmHg)</label>
+                <input
+                  type="text"
+                  placeholder="120/80"
+                  className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-semibold"
+                  value={data.bp || ''}
+                  onChange={e => updateField('bp', e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600">Pulse (bpm)</label>
+                <input
+                  type="text"
+                  placeholder="76"
+                  className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-semibold"
+                  value={data.pulse || ''}
+                  onChange={e => updateField('pulse', e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600">Temp (°F)</label>
+                <input
+                  type="text"
+                  placeholder="98.4"
+                  className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-semibold"
+                  value={data.temp || ''}
+                  onChange={e => updateField('temp', e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600">SpO2 (%)</label>
+                <input
+                  type="text"
+                  placeholder="99"
+                  className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-semibold"
+                  value={data.spo2 || ''}
+                  onChange={e => updateField('spo2', e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600">Resp Rate (/min)</label>
+                <input
+                  type="text"
+                  placeholder="18"
+                  className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-semibold"
+                  value={data.rr || ''}
+                  onChange={e => updateField('rr', e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600">GCS (/15)</label>
+                <input
+                  type="text"
+                  placeholder="15/15"
+                  className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-semibold"
+                  value={data.gcs || ''}
+                  onChange={e => updateField('gcs', e.target.value)}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="p-3.5 bg-white border border-slate-200 rounded-lg space-y-2">
+              <label className="block text-xs font-bold text-slate-800 uppercase">Chief Complaints & Onset History</label>
+              <textarea
+                className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded text-xs min-h-[85px] focus:bg-white"
+                placeholder="Patient presented to emergency room with complaints of..."
+                value={data.chiefComplaints || data.notes || ''}
+                onChange={e => updateField('chiefComplaints', e.target.value)}
+              />
+            </div>
+            <div className="p-3.5 bg-white border border-slate-200 rounded-lg space-y-2">
+              <label className="block text-xs font-bold text-slate-800 uppercase">Emergency Resuscitation & Treatment Given</label>
+              <textarea
+                className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded text-xs min-h-[85px] focus:bg-white"
+                placeholder="IV Cannula secured, IV Normal Saline started, Inj. TT given, emergency immobilization..."
+                value={data.treatmentGiven || data.orders || ''}
+                onChange={e => updateField('treatmentGiven', e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">Provisional ER Diagnosis</label>
+              <input
+                type="text"
+                placeholder="Provisional Diagnosis"
+                className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded text-xs font-bold text-slate-900"
+                value={data.provisionalDiagnosis || (admission?.diagnosis || '')}
+                onChange={e => updateField('provisionalDiagnosis', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">Disposition / Clinical Outcome</label>
+              <select
+                className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded text-xs font-semibold text-slate-900"
+                value={data.disposition || ''}
+                onChange={e => updateField('disposition', e.target.value)}
+              >
+                <option value="">Select Disposition...</option>
+                <option value="Admitted to Inpatient Ward">Admitted to Inpatient Ward</option>
+                <option value="Shifted to Intensive Care Unit (ICU)">Shifted to Intensive Care Unit (ICU)</option>
+                <option value="Direct Shift to Emergency OT">Direct Shift to Emergency OT</option>
+                <option value="Stabilized & Discharged with Advice">Stabilized & Discharged with Advice</option>
+                <option value="Referred to Tertiary Care Center">Referred to Tertiary Care Center</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // RH/036: MEDICAL CERTIFICATE
+    // -------------------------------------------------------------------------
+    case 'RH/030': {
+      const tests: any[] = Array.isArray(data.tests) ? data.tests : [];
+
+      const handleUpdateTest = (idx: number, field: string, val: any) => {
+        const next = [...tests];
+        next[idx] = { ...next[idx], [field]: val };
+        updateField('tests', next);
+      };
+
+
+
+      const handleAddTest = () => {
+        const newRow = { date: new Date().toLocaleDateString('en-GB'), testName: '', result: '', normalRange: '', status: 'VERIFIED' };
+        updateField('tests', [...tests, newRow]);
+      };
+
+
+
+      const handleRemoveTest = (idx: number) => {
+        const next = tests.filter((_, i) => i !== idx);
+        updateField('tests', next);
+      };
+
+
+
+      return (
+        <div className="space-y-2">
+          <div className="px-3 py-1.5 bg-teal-50 border border-teal-200 rounded-lg flex items-center justify-between gap-2 text-xs shadow-2xs">
+            <span className="font-bold text-teal-950 uppercase text-[11px]">Clinical Diagnostic Investigations Dossier (NABH IMS.3)</span>
+            <button
+              type="button"
+              onClick={handleAddTest}
+              className="flex items-center gap-1 px-2.5 py-0.5 bg-teal-700 hover:bg-teal-800 text-white rounded text-xs font-bold transition cursor-pointer shadow-2xs"
+            >
+              <Plus size={12} />
+              <span>+ Add Investigation Result</span>
+            </button>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto shadow-2xs">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead className="bg-[#f8fafc] border-b border-slate-300 text-[#b45309] text-[10.5px] uppercase font-bold sticky top-0 z-10 shadow-2xs divide-x divide-slate-200 select-none">
+                <tr>
+                  <th className="p-1.5 w-24">Date</th>
+                  <th className="p-1.5 min-w-[180px]">Investigation / Test Name</th>
+                  <th className="p-1.5 min-w-[180px]">Result / Findings</th>
+                  <th className="p-1.5 w-28">Reference Range</th>
+                  <th className="p-1.5 w-24">Status</th>
+                  <th className="p-1.5 text-center w-8">Del</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 bg-white">
+                {tests.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="p-3 text-center text-slate-400 text-xs italic">
+                      No investigation results recorded yet. Click "+ Add Investigation Result" above to add tests.
+                    </td>
+                  </tr>
+                ) : (
+                  tests.map((t, idx) => (
+                    <tr
+                      key={idx}
+                      className={`divide-x divide-slate-200 transition-colors ${
+                        idx % 2 === 0 ? 'bg-[#eef8f1] hover:bg-[#e4f4e8]' : 'bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      <td className="p-1.5">
+                        <input
+                          type="text"
+                          className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs"
+                          value={t.date || ''}
+                          onChange={e => handleUpdateTest(idx, 'date', e.target.value)}
+                        />
+                      </td>
+                      <td className="p-1.5">
+                        <input
+                          type="text"
+                          placeholder="e.g. Serum Creatinine / USG Abdomen"
+                          className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-bold text-slate-900"
+                          value={t.testName || ''}
+                          onChange={e => handleUpdateTest(idx, 'testName', e.target.value)}
+                        />
+                      </td>
+                      <td className="p-1.5">
+                        <input
+                          type="text"
+                          placeholder="Value / findings"
+                          className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-semibold text-teal-800"
+                          value={t.result || ''}
+                          onChange={e => handleUpdateTest(idx, 'result', e.target.value)}
+                        />
+                      </td>
+                      <td className="p-1.5">
+                        <input
+                          type="text"
+                          placeholder="e.g. 0.6 - 1.2"
+                          className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs text-slate-600"
+                          value={t.normalRange || ''}
+                          onChange={e => handleUpdateTest(idx, 'normalRange', e.target.value)}
+                        />
+                      </td>
+                      <td className="p-1.5">
+                        <select
+                          className="w-full px-1.5 py-1 bg-white border border-slate-300 rounded text-xs font-bold text-emerald-800"
+                          value={t.status || ''}
+                          onChange={e => handleUpdateTest(idx, 'status', e.target.value)}
+                        >
+                          <option value="VERIFIED">VERIFIED</option>
+                          <option value="PENDING">PENDING</option>
+                          <option value="CRITICAL ALERT">CRITICAL ALERT</option>
+                        </select>
+                      </td>
+                      <td className="p-1.5 text-center">
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveTest(idx)}
+                          className="p-1 text-slate-400 hover:text-red-600 rounded transition cursor-pointer"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // RH/020: IMMEDIATE PRE-OPERATIVE RE-EVALUATION
+    // -------------------------------------------------------------------------
+    case 'RH/023': {
+      return (
+        <div className="space-y-2">
+          <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-950 font-bold uppercase">
+            Official Surgeon Operative Record & Procedure Note (NABH COP.15)
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">Operation / Procedure Performed *</label>
+              <input
+                type="text"
+                placeholder="e.g. Laparoscopic Appendectomy"
+                className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded text-xs font-bold text-slate-900"
+                value={data.operationName || (admission?.diagnosis ? `SURGERY FOR ${admission.diagnosis.toUpperCase()}` : '')}
+                onChange={e => updateField('operationName', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">Operating Surgeon *</label>
+              <select
+                className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded text-xs font-bold cursor-pointer"
+                value={data.surgeonName || (admission?.doctor ? `Dr. ${admission.doctor.firstName} ${admission.doctor.lastName || ''}`.trim() : '')}
+                onChange={e => updateField('surgeonName', e.target.value)}
+              >
+                <option value="">Select Operating Surgeon...</option>
+                {admission?.doctor && (
+                  <option value={`Dr. ${admission.doctor.firstName} ${admission.doctor.lastName || ''}`.trim()}>
+                    ★ Dr. {admission.doctor.firstName} {admission.doctor.lastName || ''} (Admitting Doctor)
+                  </option>
+                )}
+                {doctors.map(d => {
+                  const dName = `Dr. ${d.firstName} ${d.lastName || ''}`.trim();
+                  return (
+                    <option key={d.id} value={dName}>
+                      {dName} {d.specialization ? `(${d.specialization})` : ''}
+                    </option>
+                  );
+                })}
+                <option value="Dr. Duty Surgeon">Dr. Duty Surgeon</option>
+                {data.surgeonName && !doctors.some(d => `Dr. ${d.firstName} ${d.lastName || ''}`.trim() === data.surgeonName) && data.surgeonName !== `Dr. ${admission?.doctor?.firstName} ${admission?.doctor?.lastName || ''}`.trim() && (
+                  <option value={data.surgeonName}>{data.surgeonName}</option>
+                )}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">Anaesthesiologist Name</label>
+              <select
+                className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded text-xs font-semibold cursor-pointer"
+                value={data.anaesthetistName || ''}
+                onChange={e => updateField('anaesthetistName', e.target.value)}
+              >
+                <option value="">Select Anaesthesiologist...</option>
+                {doctors.map(d => {
+                  const dName = `Dr. ${d.firstName} ${d.lastName || ''}`.trim();
+                  return (
+                    <option key={d.id} value={dName}>
+                      {dName} {d.specialization ? `(${d.specialization})` : ''}
+                    </option>
+                  );
+                })}
+                <option value="Dr. Duty Anaesthesiologist">Dr. Duty Anaesthesiologist</option>
+                <option value="Dr. On-Call Anaesthetist">Dr. On-Call Anaesthetist</option>
+                {data.anaesthetistName && !doctors.some(d => `Dr. ${d.firstName} ${d.lastName || ''}`.trim() === data.anaesthetistName) && (
+                  <option value={data.anaesthetistName}>{data.anaesthetistName}</option>
+                )}
+              </select>
+            </div>
+          </div>
+
+            <div className="p-3.5 bg-white border border-slate-200 rounded-lg space-y-2">
+            <label className="block text-xs font-bold text-slate-800 uppercase">Operative Findings & Pathology</label>
+            <textarea
+              className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded text-xs min-h-[70px] focus:bg-white"
+              placeholder="e.g. Inflamed, turgid appendix measuring 7cm with fibrinous exudate. No perforation. Minimal pelvic serous fluid..."
+              value={data.operativeFindings || ''}
+              onChange={e => updateField('operativeFindings', e.target.value)}
+            />
+          </div>
+
+          <div className="p-3.5 bg-white border border-slate-200 rounded-lg space-y-2">
+            <label className="block text-xs font-bold text-slate-800 uppercase">Surgical Procedure Steps & Technique</label>
+            <textarea
+              className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded text-xs min-h-[90px] focus:bg-white"
+              placeholder="Under GA/Spinal, painting and draping done. Incision placed. Hemostasis achieved. Mesoappendix cauterized. Base ligated. Specimen retrieved. Sponge/mop counts correct. Skin closed with subcuticular sutures."
+              value={data.procedureSteps || ''}
+              onChange={e => updateField('procedureSteps', e.target.value)}
+            />
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div>
+              <div className="flex items-center justify-between mb-0.5">
+                <label className="block text-[10px] font-bold text-slate-600">Estimated Blood Loss (ml)</label>
+                {data.bloodLoss && isNaN(Number(String(data.bloodLoss).replace(/ml/gi, '').trim())) && (
+                  <span className="text-[9px] text-red-600 font-bold">Numeric required</span>
+                )}
+              </div>
+              <input
+                type="text"
+                placeholder="e.g. 50"
+                className={`w-full px-2 py-1 bg-white border rounded text-xs font-semibold ${
+                  data.bloodLoss && isNaN(Number(String(data.bloodLoss).replace(/ml/gi, '').trim()))
+                    ? 'border-red-500 bg-red-50 text-red-900 ring-1 ring-red-400'
+                    : 'border-slate-300 focus:border-teal-600'
+                }`}
+                value={data.bloodLoss || ''}
+                onChange={e => updateField('bloodLoss', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Specimen Sent for Biopsy</label>
+              <select
+                className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-semibold"
+                value={data.specimenSent || ''}
+                onChange={e => updateField('specimenSent', e.target.value)}
+              >
+                <option value="">Select Biopsy Status...</option>
+                <option value="YES - Histopathology">YES - Histopathology</option>
+                <option value="NO - Not Applicable">NO - Not Applicable</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Sponge & Needle Count</label>
+              <select
+                className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-bold text-emerald-800"
+                value={data.countsCorrect || ''}
+                onChange={e => updateField('countsCorrect', e.target.value)}
+              >
+                <option value="">Select Count Verification...</option>
+                <option value="CORRECT (100% Verified)">CORRECT (100% Verified)</option>
+                <option value="INCORRECT - X-Ray Done">INCORRECT - X-Ray Done</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Drain In Situ</label>
+              <input
+                type="text"
+                placeholder="No drain / Corrugated"
+                className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs"
+                value={data.drainInSitu || ''}
+                onChange={e => updateField('drainInSitu', e.target.value)}
+              />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // RH/024: RECOVERY ROOM RECORD (PACU)
+    // -------------------------------------------------------------------------
+    case 'RH/024': {
+      return (
+        <div className="space-y-2">
+          <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-950 font-bold uppercase">
+            Post-Anaesthesia Care Unit (PACU) Recovery Room Record (NABH COP.16)
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">PACU Arrival Time</label>
+              <input
+                type="text"
+                placeholder="HH:MM AM/PM"
+                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs font-bold"
+                value={data.pacuArrivalTime || ''}
+                onChange={e => updateField('pacuArrivalTime', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Oxygen Therapy</label>
+              <input
+                type="text"
+                placeholder="e.g. O2 via Mask 4 L/min"
+                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs"
+                value={data.pacuO2 || ''}
+                onChange={e => updateField('pacuO2', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Pain Score (0 - 10)</label>
+              <input
+                type="text"
+                placeholder="2 / 10 (Mild)"
+                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs font-bold text-teal-800"
+                value={data.pacuPainScore || ''}
+                onChange={e => updateField('pacuPainScore', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Discharge Aldrete Score (/10)</label>
+              <input
+                type="text"
+                placeholder="10 / 10"
+                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs font-bold text-emerald-800"
+                value={data.pacuAldrete || ''}
+                onChange={e => updateField('pacuAldrete', e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="p-3.5 bg-white border border-slate-200 rounded-lg space-y-2">
+            <label className="block text-xs font-bold text-slate-800 uppercase">Immediate Post-Op Orders & Analgesia</label>
+            <textarea
+              className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded text-xs min-h-[75px]"
+              value={data.pacuOrders || ''}
+              onChange={e => updateField('pacuOrders', e.target.value)}
+            />
+          </div>
+        </div>
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // HEMODIALYSIS_FLOW: HEMODIALYSIS RECORD & FLOW SHEET
+    // -------------------------------------------------------------------------
+    case 'HEMODIALYSIS_FLOW': {
+      return (
+        <div className="space-y-2">
+          <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-950 font-bold uppercase">
+            Inpatient Hemodialysis Flow Sheet & Ultrafiltration Tracking
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Vascular Access</label>
+              <select
+                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs font-bold"
+                value={data.hd_access || ''}
+                onChange={e => updateField('hd_access', e.target.value)}
+              >
+                <option value="">Select Vascular Access...</option>
+                <option value="AV Fistula">AV Fistula</option>
+                <option value="Permcath (Jugular)">Permcath (Internal Jugular)</option>
+                <option value="Femoral Catheter">Femoral Catheter</option>
+                <option value="AV Graft">AV Graft</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Pre-HD Weight (kg)</label>
+              <input
+                type="text"
+                placeholder="62.5 kg"
+                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs font-bold"
+                value={data.hd_preWeight || ''}
+                onChange={e => updateField('hd_preWeight', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Post-HD Weight (kg)</label>
+              <input
+                type="text"
+                placeholder="60.5 kg"
+                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs font-bold"
+                value={data.hd_postWeight || ''}
+                onChange={e => updateField('hd_postWeight', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">UF Target (L)</label>
+              <input
+                type="text"
+                placeholder="2.0 L"
+                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs font-bold text-teal-800"
+                value={data.hd_ufTarget || ''}
+                onChange={e => updateField('hd_ufTarget', e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Blood Flow Rate (Qb ml/min)</label>
+              <input
+                type="text"
+                placeholder="250 ml/min"
+                className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs"
+                value={data.hd_qb || ''}
+                onChange={e => updateField('hd_qb', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Dialysate Flow (Qd ml/min)</label>
+              <input
+                type="text"
+                placeholder="500 ml/min"
+                className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs"
+                value={data.hd_qd || ''}
+                onChange={e => updateField('hd_qd', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Heparin Loading / Maintenance</label>
+              <input
+                type="text"
+                placeholder="2500 U bolus, 1000 U/hr"
+                className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs"
+                value={data.hd_heparin || ''}
+                onChange={e => updateField('hd_heparin', e.target.value)}
+              />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // RH/001: NEW BORN CASE SHEET
+    // -------------------------------------------------------------------------
+    case 'RH/001': {
+      return (
+        <div className="space-y-2">
+          <div className="p-3 bg-pink-50 border border-pink-200 rounded-lg text-xs text-pink-950 font-bold uppercase">
+            Newborn Inpatient Case Sheet & Delivery Details (NABH COP.17)
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            {/* Date of Birth & Time of Birth (Calendar & Clock) */}
+            <div className="col-span-2 grid grid-cols-2 gap-2">
+              <div>
+                <div className="flex items-center justify-between mb-0.5">
+                  <label className="block text-[10px] font-bold text-slate-700 flex items-center gap-1">
+                    <Calendar size={11} className="text-pink-600" />
+                    <span>Date of Birth *</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const now = new Date();
+                      const pad = (n: number) => String(n).padStart(2, '0');
+                      const todayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+                      updateField('birthDate', todayIso);
+                      const t = data.birthTime || `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+                      updateField('birthDateTime', `${todayIso}T${t}`);
+                    }}
+                    className="text-[9px] font-bold text-teal-700 hover:underline cursor-pointer"
+                  >
+                    Today
+                  </button>
+                </div>
+                <input
+                  type="date"
+                  className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs font-semibold text-slate-800 cursor-pointer focus:outline-none focus:ring-1 focus:ring-teal-600"
+                  value={data.birthDate || (data.birthDateTime ? data.birthDateTime.split('T')[0] : '')}
+                  onChange={e => {
+                    const val = e.target.value;
+                    updateField('birthDate', val);
+                    const t = data.birthTime || (data.birthDateTime ? data.birthDateTime.split('T')[1] : '00:00');
+                    updateField('birthDateTime', val ? `${val}T${t}` : '');
+                  }}
+                  onClick={e => {
+                    try { (e.target as any).showPicker?.(); } catch (_) {}
+                  }}
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-0.5">
+                  <label className="block text-[10px] font-bold text-slate-700 flex items-center gap-1">
+                    <Clock size={11} className="text-pink-600" />
+                    <span>Time of Birth *</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const now = new Date();
+                      const pad = (n: number) => String(n).padStart(2, '0');
+                      const timeStr = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+                      updateField('birthTime', timeStr);
+                      const d = data.birthDate || (data.birthDateTime ? data.birthDateTime.split('T')[0] : `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`);
+                      updateField('birthDateTime', `${d}T${timeStr}`);
+                    }}
+                    className="text-[9px] font-bold text-teal-700 hover:underline cursor-pointer"
+                  >
+                    Now
+                  </button>
+                </div>
+                <input
+                  type="time"
+                  className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs font-semibold text-slate-800 cursor-pointer focus:outline-none focus:ring-1 focus:ring-teal-600"
+                  value={data.birthTime || (data.birthDateTime && data.birthDateTime.includes('T') ? (data.birthDateTime.split('T')[1] || '').substring(0, 5) : '')}
+                  onChange={e => {
+                    const val = e.target.value;
+                    updateField('birthTime', val);
+                    const d = data.birthDate || (data.birthDateTime ? data.birthDateTime.split('T')[0] : '');
+                    if (d) updateField('birthDateTime', `${d}T${val}`);
+                  }}
+                  onClick={e => {
+                    try { (e.target as any).showPicker?.(); } catch (_) {}
+                  }}
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Baby Gender *</label>
+              <select
+                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs font-bold"
+                value={data.babyGender || ''}
+                onChange={e => updateField('babyGender', e.target.value)}
+              >
+                <option value="">-- Select Gender --</option>
+                <option value="Female">Female</option>
+                <option value="Male">Male</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Birth Weight (kg) *</label>
+              <input
+                type="text"
+                placeholder="e.g. 2.95 kg"
+                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs font-bold text-pink-800"
+                value={data.birthWeight || ''}
+                onChange={e => updateField('birthWeight', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Delivery Mode</label>
+              <select
+                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs font-semibold"
+                value={data.deliveryType || ''}
+                onChange={e => updateField('deliveryType', e.target.value)}
+              >
+                <option value="">-- Select Delivery Mode --</option>
+                <option value="Normal Vaginal Delivery (NVD)">Normal Vaginal Delivery (NVD)</option>
+                <option value="Lower Segment Cesarean Section (LSCS)">Lower Segment Cesarean Section (LSCS)</option>
+                <option value="Instrumental / Vacuum Delivery">Instrumental / Vacuum Delivery</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Apgar 1 Minute (/10)</label>
+              <input
+                type="text"
+                placeholder="8 / 10"
+                className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-bold text-emerald-800 text-center"
+                value={data.apgar1m || ''}
+                onChange={e => updateField('apgar1m', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Apgar 5 Minutes (/10)</label>
+              <input
+                type="text"
+                placeholder="9 / 10"
+                className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-bold text-emerald-800 text-center"
+                value={data.apgar5m || ''}
+                onChange={e => updateField('apgar5m', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Cry</label>
+              <select
+                className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-semibold"
+                value={data.babyCry || ''}
+                onChange={e => updateField('babyCry', e.target.value)}
+              >
+                <option value="">-- Select Cry Status --</option>
+                <option value="Immediate & Vigorous">Immediate & Vigorous</option>
+                <option value="Delayed / Weak">Delayed / Weak</option>
+                <option value="No Cry / Resuscitated">No Cry / Resuscitated</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Vitamin K 1mg IM</label>
+              <select
+                className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-semibold text-emerald-800"
+                value={data.vitK || ''}
+                onChange={e => updateField('vitK', e.target.value)}
+              >
+                <option value="">-- Select Vitamin K Status --</option>
+                <option value="Given Stat">Given Stat</option>
+                <option value="Pending">Pending</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // RH/033: ANTENATAL RECORD
+    // -------------------------------------------------------------------------
+    case 'RH/033': {
+      return (
+        <div className="space-y-2">
+          <div className="p-3 bg-pink-50 border border-pink-200 rounded-lg text-xs text-pink-950 font-bold uppercase">
+            Maternity & Antenatal Clinical Dossier
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Obstetric Score (G_ P_ L_ A_)</label>
+              <input
+                type="text"
+                placeholder="G1 P0 L0 A0"
+                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs font-bold text-pink-900"
+                value={data.obstetricScore || ''}
+                onChange={e => updateField('obstetricScore', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Last Menstrual Period (LMP)</label>
+              <input
+                type="date"
+                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs"
+                value={data.lmp || ''}
+                onChange={e => updateField('lmp', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Expected Date of Delivery (EDD)</label>
+              <input
+                type="date"
+                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs font-bold text-teal-800"
+                value={data.edd || ''}
+                onChange={e => updateField('edd', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Gestational Age</label>
+              <input
+                type="text"
+                placeholder="e.g. 38 Weeks + 4 Days"
+                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs font-semibold"
+                value={data.gestationalAge || ''}
+                onChange={e => updateField('gestationalAge', e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Fundal Height (Weeks)</label>
+              <input
+                type="text"
+                placeholder="38 Weeks / Term"
+                className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-semibold"
+                value={data.fundalHeight || ''}
+                onChange={e => updateField('fundalHeight', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Fetal Heart Rate (FHR bpm)</label>
+              <input
+                type="text"
+                placeholder="140 bpm Regular"
+                className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-bold text-pink-800"
+                value={data.fhr || ''}
+                onChange={e => updateField('fhr', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Fetal Presentation</label>
+              <select
+                className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-semibold"
+                value={data.presentation || ''}
+                onChange={e => updateField('presentation', e.target.value)}
+              >
+                <option value="">-- Select Presentation --</option>
+                <option value="Cephalic (Vertex)">Cephalic (Vertex)</option>
+                <option value="Breech">Breech</option>
+                <option value="Transverse Lie">Transverse Lie</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // RH/035: IMMUNIZATION RECORD & SCHEDULE (IAP CHILDHOOD VACCINATION)
+    // -------------------------------------------------------------------------
+    case 'RH/035': {
+      const defaultSchedule = [
+        { age: 'Birth', vaccine: 'BCG, OPV 0 Dose, Hep-B 1', due: 'At Birth', given: '', batch: '' },
+        { age: '6 Weeks', vaccine: 'DTwP 1, Hib 1, IPV 1, PCV 1, Rota 1, Hep-B 2', due: '+6 Wks', given: '', batch: '' },
+        { age: '10 Weeks', vaccine: 'DTwP 2, Hib 2, IPV 2, PCV 2, Rota 2', due: '+10 Wks', given: '', batch: '' },
+        { age: '14 Weeks', vaccine: 'DTwP 3, Hib 3, IPV 3, PCV 3, Rota 3', due: '+14 Wks', given: '', batch: '' },
+        { age: '6 Months', vaccine: 'OPV 1, Hep-B 3', due: '+6 Mos', given: '', batch: '' },
+        { age: '9 Months', vaccine: 'OPV 2, MMR 1', due: '+9 Mos', given: '', batch: '' },
+        { age: '12 Months', vaccine: 'Hepatitis A 1, Typhoid Conjugate', due: '+12 Mos', given: '', batch: '' },
+        { age: '15 Months', vaccine: 'MMR 2, Varicella 1, PCV Booster', due: '+15 Mos', given: '', batch: '' },
+        { age: '18 Months', vaccine: 'DTwP B1 / DTaP B1, Hib B1, IPV B1', due: '+18 Mos', given: '', batch: '' },
+        { age: '4 - 6 Years', vaccine: 'DTwP B2 / DTaP B2, OPV 3, MMR 3, Varicella 2', due: '5 Yrs', given: '', batch: '' },
+        { age: '10 - 12 Yrs', vaccine: 'Tdap / Td, HPV 1, HPV 2', due: '10 Yrs', given: '', batch: '' }
+      ];
+      const vaccines: any[] = Array.isArray(data.vaccines) && data.vaccines.length > 0 ? data.vaccines : defaultSchedule;
+
+      const handleUpdateVaccine = (idx: number, field: string, val: any) => {
+        const next = [...vaccines];
+        next[idx] = { ...next[idx], [field]: val };
+        updateField('vaccines', next);
+      };
+
+
+
+      const handleMarkToday = (idx: number) => {
+        const now = new Date();
+        const pad = (n: number) => String(n).padStart(2, '0');
+        const todayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+        const next = [...vaccines];
+        next[idx] = { ...next[idx], given: todayIso };
+        updateField('vaccines', next);
+      };
+
+
+
+      return (
+        <div className="space-y-2">
+          <div className="p-3 bg-pink-50 border border-pink-200 rounded-lg flex items-center justify-between gap-3 text-xs">
+            <span className="font-bold text-pink-950 uppercase">
+              Indian Academy of Pediatrics (IAP) Childhood Immunization Schedule
+            </span>
+            <span className="text-[11px] text-pink-800 font-semibold">
+              Birth through 12 Years Life-Course Vaccines
+            </span>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto shadow-2xs">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead className="bg-[#f8fafc] border-b border-slate-300 text-[#b45309] text-[11px] uppercase font-bold sticky top-0 z-10 shadow-2xs divide-x divide-slate-200 select-none">
+                <tr>
+                  <th className="p-2 w-28">Age</th>
+                  <th className="p-2 min-w-[260px]">Vaccine Name</th>
+                  <th className="p-2 w-24">Due Schedule</th>
+                  <th className="p-2 w-36">Given On (Date)</th>
+                  <th className="p-2 min-w-[160px]">Batch & Expiry</th>
+                  <th className="p-2 text-center w-20">Quick Fill</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 bg-white">
+                {vaccines.map((v, idx) => (
+                  <tr
+                    key={idx}
+                    className={`divide-x divide-slate-200 transition-colors ${
+                      idx % 2 === 0 ? 'bg-[#eef8f1] hover:bg-[#e4f4e8]' : 'bg-white hover:bg-slate-50'
+                    }`}
+                  >
+                    <td className="p-2 font-bold text-slate-900">{v.age}</td>
+                    <td className="p-2 font-semibold text-teal-900">{v.vaccine}</td>
+                    <td className="p-2 text-slate-500 font-mono text-[11px]">{v.due}</td>
+                    <td className="p-1.5">
+                      <div className="relative flex items-center">
+                        <input
+                          type="date"
+                          className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-semibold text-slate-900 focus:outline-none focus:ring-1 focus:ring-teal-600 cursor-pointer"
+                          value={v.given || ''}
+                          onChange={e => handleUpdateVaccine(idx, 'given', e.target.value)}
+                          onClick={e => {
+                            try { (e.target as any).showPicker?.(); } catch (_) {}
+                          }}
+                        />
+                      </div>
+                    </td>
+                    <td className="p-1.5">
+                      <input
+                        type="text"
+                        placeholder="Batch No. & Exp"
+                        className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs text-slate-700 focus:outline-none focus:ring-1 focus:ring-teal-600"
+                        value={v.batch || ''}
+                        onChange={e => handleUpdateVaccine(idx, 'batch', e.target.value)}
+                      />
+                    </td>
+                    <td className="p-1.5 text-center">
+                      <button
+                        type="button"
+                        onClick={() => handleMarkToday(idx)}
+                        className="px-2 py-0.5 bg-slate-100 hover:bg-teal-50 hover:text-teal-700 border border-slate-300 rounded text-[10px] font-bold text-slate-700 transition cursor-pointer"
+                        title="Mark administered today"
+                      >
+                        ✓ Today
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="p-3.5 bg-white border border-slate-200 rounded-lg space-y-2">
+              <label className="block text-xs font-bold text-slate-800 uppercase">Adverse Events Following Immunization (AEFI) Notes</label>
+              <textarea
+                className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded text-xs min-h-[70px] focus:bg-white"
+                placeholder="No adverse reactions or post-vaccine fever reported. Cold chain maintained for all vials..."
+                value={data.aefiNotes || ''}
+                onChange={e => updateField('aefiNotes', e.target.value)}
+              />
+            </div>
+            <div className="p-3.5 bg-white border border-slate-200 rounded-lg space-y-2">
+              <label className="block text-xs font-bold text-slate-800 uppercase">Pediatrician / Medical Officer Instructions</label>
+              <textarea
+                className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded text-xs min-h-[70px] focus:bg-white"
+                placeholder="Next immunization due at 6 weeks for DTwP, IPV, PCV and Rotavirus..."
+                value={data.orders || ''}
+                onChange={e => updateField('orders', e.target.value)}
+              />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // RH/022: ANAESTHETIC RECORD SHEET
+    // -------------------------------------------------------------------------
+    case 'RH/022': {
+      return (
+        <div className="space-y-2">
+          <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-950 font-bold uppercase">
+            Intraoperative Anaesthesia Timeline & Drug Record (NABH COP.13)
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Anaesthesia Start Time</label>
+              <input
+                type="text"
+                placeholder="HH:MM AM/PM"
+                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs font-bold"
+                value={data.anesthStartTime || ''}
+                onChange={e => updateField('anesthStartTime', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Surgery Start Time</label>
+              <input
+                type="text"
+                placeholder="HH:MM AM/PM"
+                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs font-bold"
+                value={data.surgStartTime || ''}
+                onChange={e => updateField('surgStartTime', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Surgery End Time</label>
+              <input
+                type="text"
+                placeholder="HH:MM AM/PM"
+                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs font-bold"
+                value={data.surgEndTime || ''}
+                onChange={e => updateField('surgEndTime', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Anaesthesia End Time</label>
+              <input
+                type="text"
+                placeholder="HH:MM AM/PM"
+                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs font-bold"
+                value={data.anesthEndTime || ''}
+                onChange={e => updateField('anesthEndTime', e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="p-3.5 bg-white border border-slate-200 rounded-lg space-y-2">
+              <label className="block text-xs font-bold text-slate-800 uppercase">Induction, Airway & Maintenance</label>
+              <textarea
+                className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded text-xs min-h-[80px]"
+                placeholder="Induction: Inj. Propofol 120mg, Fentanyl 100mcg, Atracurium 30mg. Intubation: 7.5mm cuffed ETT secured at 21cm mark. Bilateral air entry equal. Maintenance: O2 + Air + Sevoflurane."
+                value={data.inductionNotes || ''}
+                onChange={e => updateField('inductionNotes', e.target.value)}
+              />
+            </div>
+            <div className="p-3.5 bg-white border border-slate-200 rounded-lg space-y-2">
+              <label className="block text-xs font-bold text-slate-800 uppercase">Reversal, Extubation & Recovery</label>
+              <textarea
+                className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded text-xs min-h-[80px]"
+                placeholder="Reversed with Inj. Neostigmine 2.5mg + Glycopyrrolate 0.5mg IV. Spontaneous respiration restored. Extubated smoothly on table awake. Shifted to PACU on O2 mask."
+                value={data.reversalNotes || ''}
+                onChange={e => updateField('reversalNotes', e.target.value)}
+              />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // RH/025: POST OPERATIVE CHECKLIST
+    // -------------------------------------------------------------------------
+    case 'RH/025': {
+      const postOpChecks = [
+        { key: 'postOp_conscious', label: '1. Patient conscious, oriented, and responsive on arrival in ward' },
+        { key: 'postOp_airwayO2', label: '2. Airway patent, respiration regular, SpO2 > 95% on room air / O2' },
+        { key: 'postOp_ivLine', label: '3. IV cannula patent, site clean without phlebitis, fluids running as charted' },
+        { key: 'postOp_dressingClean', label: '4. Surgical dressing intact, dry, and clean without active soakage' },
+        { key: 'postOp_drainChecked', label: '5. Surgical drain (if present) patent, clamped/negative suction, non-hemorrhagic' },
+        { key: 'postOp_catheterChecked', label: '6. Foley catheter patent, draining clear urine into drainage bag' },
+        { key: 'postOp_analgesiaGiven', label: '7. Post-operative analgesia administered per surgeon / anaesthetist chart' },
+        { key: 'postOp_attendersExplained', label: '8. Post-op position, NPO duration, and emergency red flags explained to attenders' }
+      ];
+
+      return (
+        <div className="space-y-2">
+          <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-950 font-bold uppercase">
+            Ward Receiving Post-Operative Safety Checklist (PACU to Ward Handover)
+          </div>
+
+          <div className="p-4 bg-white border border-slate-200 rounded-lg space-y-2">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-200">
+              <span className="text-xs font-bold text-slate-800 uppercase">Post-Op Ward Handover Protocol</span>
+              <button
+                type="button"
+                onClick={() => selectAllInGroup(postOpChecks.map(x => x.key), true)}
+                className="text-[11px] font-bold text-rose-700 hover:text-rose-900 cursor-pointer"
+              >
+                ✓ Check All Verified
+              </button>
+            </div>
+            <div className="space-y-2 pt-1">
+              {postOpChecks.map(item => (
+                <label key={item.key} className="flex items-center gap-2.5 p-2 rounded hover:bg-slate-50 cursor-pointer text-xs">
+                  <input
+                    type="checkbox"
+                    className="rounded text-rose-700 focus:ring-0"
+                    checked={!!data[item.key]}
+                    onChange={() => toggleCheck(item.key)}
+                  />
+                  <span className={`font-semibold ${data[item.key] ? 'text-slate-800' : 'text-slate-500'}`}>
+                    {item.label}
+                  </span>
+                </label>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">PACU Handover Staff</label>
+              <input
+                type="text"
+                list="active-nurses-list"
+                placeholder="PACU Nurse"
+                className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded text-xs font-semibold"
+                value={data.pacuHandoverStaff || ''}
+                onChange={e => updateField('pacuHandoverStaff', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">Ward Receiving Staff Nurse</label>
+              <input
+                type="text"
+                list="active-nurses-list"
+                placeholder="Ward Nurse"
+                className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded text-xs font-semibold"
+                value={data.wardReceivingStaff || ''}
+                onChange={e => updateField('wardReceivingStaff', e.target.value)}
+              />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // RH/032: INTRA OPERATIVE NURSES RECORD
+    // -------------------------------------------------------------------------
+    case 'RH/032': {
+      return (
+        <div className="space-y-2">
+          <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-950 font-bold uppercase">
+            Intra-Operative Nursing Record, Counts & Implants (NABH COP.15)
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Cautery Plate Site</label>
+              <select
+                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs font-semibold"
+                value={data.cauterySite || ''}
+                onChange={e => updateField('cauterySite', e.target.value)}
+              >
+                <option value="">Select Cautery Plate Site...</option>
+                <option value="Right Thigh">Right Thigh</option>
+                <option value="Left Thigh">Left Thigh</option>
+                <option value="Right Buttock">Right Buttock</option>
+                <option value="Left Buttock">Left Buttock</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Sponges & Mops Count</label>
+              <input
+                type="text"
+                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs font-bold text-emerald-800"
+                value={data.spongeCount || ''}
+                onChange={e => updateField('spongeCount', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Needles & Sharps Count</label>
+              <input
+                type="text"
+                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs font-bold text-emerald-800"
+                value={data.needleCount || ''}
+                onChange={e => updateField('needleCount', e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="p-3.5 bg-white border border-slate-200 rounded-lg space-y-2">
+              <label className="block text-xs font-bold text-slate-800 uppercase">Implants / Prosthesis Used & Lot Numbers</label>
+              <textarea
+                className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded text-xs min-h-[70px]"
+                placeholder="e.g. Mesh 15x15cm Polypropylene (Lot #49281), Titanium Clips..."
+                value={data.implants || ''}
+                onChange={e => updateField('implants', e.target.value)}
+              />
+            </div>
+            <div className="p-3.5 bg-white border border-slate-200 rounded-lg space-y-2">
+              <label className="block text-xs font-bold text-slate-800 uppercase">Specimens Sent for Pathology</label>
+              <textarea
+                className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded text-xs min-h-[70px]"
+                placeholder="Specimen labeled with UHID, patient name, and anatomic site. Sent in 10% formalin."
+                value={data.specimens || ''}
+                onChange={e => updateField('specimens', e.target.value)}
+              />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // RH/027: DAY CARE RECORD
+    // -------------------------------------------------------------------------
+    case 'RH/027': {
+      return (
+        <div className="space-y-2">
+          <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-950 font-bold uppercase">
+            Day Care Surgical & Short Stay Record (NABH COP.7)
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">Day Care Procedure *</label>
+              <input
+                type="text"
+                placeholder="e.g. Endoscopy / Cystoscopy / Cataract"
+                className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded text-xs font-bold text-slate-900"
+                value={data.procedureName || ''}
+                onChange={e => updateField('procedureName', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">Post-Procedure Recovery</label>
+              <select
+                className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded text-xs font-semibold text-emerald-800"
+                value={data.recoveryStatus || ''}
+                onChange={e => updateField('recoveryStatus', e.target.value)}
+              >
+                <option value="">Select Recovery Status...</option>
+                <option value="Uneventful Recovery (Stable)">Uneventful Recovery (Stable)</option>
+                <option value="Observation Extended">Observation Extended</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">Discharge Readiness Score (PADSS)</label>
+              <input
+                type="text"
+                placeholder="10 / 10 (Fit to Discharge)"
+                className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded text-xs font-bold text-emerald-800"
+                value={data.padssScore || ''}
+                onChange={e => updateField('padssScore', e.target.value)}
+              />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // RH/034: INFERTILITY RECORD
+    // -------------------------------------------------------------------------
+    case 'RH/034': {
+      return (
+        <div className="space-y-2">
+          <div className="p-3 bg-pink-50 border border-pink-200 rounded-lg text-xs text-pink-950 font-bold uppercase">
+            Reproductive Medicine & Infertility Workup Dossier
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Type of Infertility</label>
+              <select
+                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs font-bold text-slate-900"
+                value={data.infertilityType || ''}
+                onChange={e => updateField('infertilityType', e.target.value)}
+              >
+                <option value="">Select Type of Infertility...</option>
+                <option value="Primary Infertility">Primary Infertility</option>
+                <option value="Secondary Infertility">Secondary Infertility</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Duration of Marriage</label>
+              <input
+                type="text"
+                placeholder="e.g. 4 Years"
+                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs font-semibold"
+                value={data.marriedDuration || ''}
+                onChange={e => updateField('marriedDuration', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Serum AMH (ng/ml)</label>
+              <input
+                type="text"
+                placeholder="e.g. 2.8 ng/ml"
+                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs font-semibold"
+                value={data.amhValue || ''}
+                onChange={e => updateField('amhValue', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Semen Analysis Count</label>
+              <input
+                type="text"
+                placeholder="e.g. 45 Million/ml"
+                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-xs font-semibold"
+                value={data.semenCount || ''}
+                onChange={e => updateField('semenCount', e.target.value)}
+              />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // RH/003: GENERAL CONSENT FOR OPD TREATMENT
+    // -------------------------------------------------------------------------
+    case 'RH/003': {
+      return (
+        <div className="space-y-2">
+          <div className="p-3.5 bg-indigo-50 border border-indigo-200 rounded-lg text-xs text-indigo-950 leading-relaxed">
+            <strong>Outpatient Medical Evaluation & Treatment Consent:</strong> Authorizes medical personnel to conduct OPD examinations, routine clinical investigations, diagnostic imaging, and minor office procedures.
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">Patient / Signatory Name</label>
+              <input
+                type="text"
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded text-xs font-bold text-slate-900"
+                value={data.signatoryName || `${admission?.patient?.firstName || ''} ${admission?.patient?.lastName || ''}`.trim()}
+                onChange={e => updateField('signatoryName', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">Relationship</label>
+              <select
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded text-xs font-semibold text-slate-800"
+                value={data.relationship || ''}
+                onChange={e => updateField('relationship', e.target.value)}
+              >
+                <option value="">Select Relationship...</option>
+                <option value="Self (Patient)">Self (Patient)</option>
+                <option value="Spouse">Spouse</option>
+                <option value="Parent / Guardian">Parent / Guardian</option>
+                <option value="Attender">Attender</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // RH/004: OP PRESCRIPTION SLIP
+    // -------------------------------------------------------------------------
+    case 'RH/004': {
+      return (
+        <div className="space-y-2">
+          <div className="p-3 bg-teal-50 border border-teal-200 rounded-lg text-xs text-teal-950 font-bold uppercase">
+            Outpatient Clinical Consultation & Prescription Note
+          </div>
+
+          <div className="p-3.5 bg-white border border-slate-200 rounded-lg space-y-2">
+            <label className="block text-xs font-bold text-slate-800 uppercase">Doctor Clinical Consultation Findings & Rx</label>
+            <textarea
+              className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded text-xs min-h-[100px] focus:bg-white"
+              placeholder="Clinical evaluation, diagnosis, prescribed medications, dosage, lifestyle modifications, and review timeline..."
+              value={data.notes || ''}
+              onChange={e => updateField('notes', e.target.value)}
+            />
+          </div>
+        </div>
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // DEFAULT STREAMLINED CLINICAL DOCUMENTATION FORM
+    // -------------------------------------------------------------------------
+
+    default:
+      return null;
+  }
+}

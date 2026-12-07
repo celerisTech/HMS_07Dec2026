@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline';" />
+  <title>Database Setup – Hospital Management System</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: #0f172a;
+      color: #e2e8f0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      padding: 24px;
+    }
+    .card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 12px;
+      padding: 32px;
+      width: 100%;
+      max-width: 500px;
+      box-shadow: 0 20px 60px rgba(0,0,0,0.5);
+    }
+    .logo {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 24px;
+    }
+    .logo-icon {
+      width: 36px; height: 36px;
+      background: linear-gradient(135deg, #3b82f6, #6366f1);
+      border-radius: 8px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 18px;
+    }
+    .logo h1 { font-size: 16px; font-weight: 700; color: #f1f5f9; }
+    .logo p  { font-size: 11px; color: #64748b; }
+
+    h2 { font-size: 20px; font-weight: 700; color: #f1f5f9; margin-bottom: 6px; }
+    .subtitle { font-size: 13px; color: #94a3b8; margin-bottom: 24px; line-height: 1.5; }
+
+    label { font-size: 12px; font-weight: 600; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.05em; display: block; margin-bottom: 6px; }
+    input[type="text"] {
+      width: 100%;
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      color: #e2e8f0;
+      font-size: 13px;
+      font-family: 'Courier New', monospace;
+      padding: 10px 14px;
+      outline: none;
+      transition: border-color 0.2s;
+    }
+    input[type="text"]:focus { border-color: #3b82f6; }
+
+    .hint {
+      margin-top: 8px;
+      font-size: 11px;
+      color: #64748b;
+      line-height: 1.5;
+    }
+    .hint code {
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 4px;
+      padding: 1px 5px;
+      font-size: 11px;
+      color: #93c5fd;
+    }
+
+    .error {
+      margin-top: 12px;
+      padding: 10px 14px;
+      background: rgba(239,68,68,0.1);
+      border: 1px solid rgba(239,68,68,0.3);
+      border-radius: 8px;
+      font-size: 12px;
+      color: #fca5a5;
+      display: none;
+    }
+
+    .success {
+      margin-top: 12px;
+      padding: 10px 14px;
+      background: rgba(34,197,94,0.1);
+      border: 1px solid rgba(34,197,94,0.3);
+      border-radius: 8px;
+      font-size: 12px;
+      color: #86efac;
+      display: none;
+    }
+
+    .actions {
+      display: flex;
+      gap: 10px;
+      margin-top: 24px;
+    }
+    button {
+      flex: 1;
+      padding: 10px 18px;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      border: none;
+      transition: opacity 0.15s, transform 0.1s;
+    }
+    button:active { transform: scale(0.98); }
+    .btn-primary {
+      background: linear-gradient(135deg, #3b82f6, #6366f1);
+      color: white;
+    }
+    .btn-primary:hover { opacity: 0.9; }
+    .btn-primary:disabled { opacity: 0.4; cursor: not-allowed; }
+    .btn-secondary {
+      background: #334155;
+      color: #94a3b8;
+    }
+    .btn-secondary:hover { background: #475569; color: #e2e8f0; }
+    .btn-secondary:disabled { opacity: 0.4; cursor: not-allowed; }
+    .btn-test {
+      background: #1e3a5f;
+      color: #60a5fa;
+      border: 1px solid #2563eb44;
+    }
+    .btn-test:hover { background: #1d4ed844; }
+    .btn-test:disabled { opacity: 0.4; cursor: not-allowed; }
+
+    .spinner {
+      display: none;
+      width: 16px; height: 16px;
+      border: 2px solid rgba(255,255,255,0.3);
+      border-top-color: white;
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+      margin: 0 auto;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="logo">
+      <div class="logo-icon">🏥</div>
+      <div>
+        <h1>Hospital Management System</h1>
+        <p>Database Configuration</p>
+      </div>
+    </div>
+
+    <h2>Connect to Database</h2>
+    <p class="subtitle">
+      This is the first time HMS is launched on this machine.<br>
+      Enter the MySQL connection string for your database server.
+    </p>
+
+    <label for="dbUrl">DATABASE_URL</label>
+    <input
+      type="text"
+      id="dbUrl"
+      placeholder="mysql://user:password@hostname:3306/database_name"
+      autocomplete="off"
+      spellcheck="false"
+      oninput="onUrlChange()"
+    />
+    <div class="hint">
+      Example: <code>mysql://admin:secret@192.168.1.100:3306/hms_db</code>
+    </div>
+
+    <div class="error" id="errorMsg"></div>
+    <div class="success" id="successMsg">✓ Connection successful! You can now save.</div>
+
+    <div class="actions">
+      <button class="btn-secondary" id="cancelBtn" onclick="window.electronAPI.cancelSetup()">Cancel</button>
+      <button class="btn-test" id="testBtn" onclick="handleTest()" disabled>
+        <span id="testBtnText">Test Connection</span>
+        <div class="spinner" id="testSpinner"></div>
+      </button>
+      <button class="btn-primary" id="saveBtn" onclick="handleSave()" disabled>
+        <span id="btnText">Save &amp; Connect</span>
+        <div class="spinner" id="spinner"></div>
+      </button>
+    </div>
+  </div>
+
+  <script>
+    let connectionVerified = false;
+
+    // Pre-fill with existing value if re-opening settings
+    window.addEventListener('DOMContentLoaded', async () => {
+      const existing = await window.electronAPI.getExistingDbUrl();
+      if (existing) {
+        document.getElementById('dbUrl').value = existing;
+        document.getElementById('testBtn').disabled = false;
+      }
+    });
+
+    function onUrlChange() {
+      const url = document.getElementById('dbUrl').value.trim();
+      connectionVerified = false;
+      document.getElementById('saveBtn').disabled = true;
+      document.getElementById('successMsg').style.display = 'none';
+      document.getElementById('testBtn').disabled = !url;
+      hideError();
+    }
+
+    function showError(msg) {
+      const el = document.getElementById('errorMsg');
+      el.textContent = msg;
+      el.style.display = 'block';
+      document.getElementById('successMsg').style.display = 'none';
+    }
+
+    function hideError() {
+      document.getElementById('errorMsg').style.display = 'none';
+    }
+
+    async function handleTest() {
+      const url = document.getElementById('dbUrl').value.trim();
+      hideError();
+
+      if (!url) { showError('Please enter a database URL.'); return; }
+      if (!url.startsWith('mysql://') && !url.startsWith('mysql2://')) {
+        showError('URL must start with mysql:// or mysql2://');
+        return;
+      }
+
+      const btn = document.getElementById('testBtn');
+      const spinner = document.getElementById('testSpinner');
+      const btnText = document.getElementById('testBtnText');
+      btn.disabled = true;
+      btnText.style.display = 'none';
+      spinner.style.display = 'block';
+
+      try {
+        const result = await window.electronAPI.testConnection(url);
+        if (result.success) {
+          connectionVerified = true;
+          document.getElementById('successMsg').style.display = 'block';
+          document.getElementById('saveBtn').disabled = false;
+        } else {
+          showError('Connection failed: ' + (result.error || 'Unknown error'));
+          connectionVerified = false;
+          document.getElementById('saveBtn').disabled = true;
+        }
+      } catch (e) {
+        showError('Test failed: ' + e.message);
+      } finally {
+        btn.disabled = false;
+        btnText.style.display = 'block';
+        spinner.style.display = 'none';
+      }
+    }
+
+    async function handleSave() {
+      if (!connectionVerified) {
+        showError('Please test the connection first.');
+        return;
+      }
+
+      const url = document.getElementById('dbUrl').value.trim();
+      const btn = document.getElementById('saveBtn');
+      const spinner = document.getElementById('spinner');
+      const btnText = document.getElementById('btnText');
+      btn.disabled = true;
+      btnText.style.display = 'none';
+      spinner.style.display = 'block';
+
+      const result = await window.electronAPI.saveDbConfig(url);
+      if (!result.success) {
+        btn.disabled = false;
+        btnText.style.display = 'block';
+        spinner.style.display = 'none';
+        showError(result.error || 'Failed to save configuration.');
+      }
+      // On success, main process closes this window
+    }
+  </script>
+</body>
+</html>
+
