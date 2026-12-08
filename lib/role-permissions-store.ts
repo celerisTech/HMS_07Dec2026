@@ -80,6 +80,28 @@ export function saveRolePermissions(roleKey: string, matrix: PermissionMatrix): 
     }
 }
 
+export async function saveRolePermissionsAsync(roleKey: string, matrix: PermissionMatrix): Promise<boolean> {
+    try {
+        const all = { ...getStoredRolePermissions() };
+        all[roleKey] = matrix;
+        if (roleKey === 'FRONT_DESK') all['RECEPTIONIST'] = matrix;
+        if (roleKey === 'RECEPTIONIST') all['FRONT_DESK'] = matrix;
+        if (roleKey === 'CASHIER') {
+            all['BILLING_CLERK'] = matrix;
+            all['ACCOUNTANT'] = matrix;
+        }
+
+        await fs.promises.mkdir(DATA_DIR, { recursive: true });
+        await fs.promises.writeFile(ROLE_PERMS_FILE, JSON.stringify(all, null, 2), 'utf-8');
+        cachedRolePermissions = all;
+        cacheTimestamp = Date.now();
+        return true;
+    } catch (err) {
+        console.error('Error saving role permissions async for ' + roleKey, err);
+        return false;
+    }
+}
+
 function saveAllRolePermissionsToFile(data: Record<string, PermissionMatrix>): boolean {
     try {
         if (!fs.existsSync(DATA_DIR)) {

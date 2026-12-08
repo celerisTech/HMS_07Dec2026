@@ -25,42 +25,51 @@ async function _hms_GET(
         }
 
         const patientId = patient.id;
+        const searchParams = request.nextUrl.searchParams;
+        const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
+        const limit = Math.min(Math.max(1, parseInt(searchParams.get('limit') || '50', 10) || 50), 100);
+        const skip = (page - 1) * limit;
 
-        const orders = await prisma.diagnosticOrder.findMany({
-            where: { patientId },
-            orderBy: { createdAt: 'desc' },
-            include: {
-                items: {
-                    select: {
-                        id: true,
-                        orderId: true,
-                        bodyPart: true,
-                        scanType: true,
-                        cost: true,
-                        result: true,
-                        status: true,
-                        createdAt: true,
-                        updatedAt: true
-                    }
-                },
-                doctor: {
-                    select: { firstName: true, lastName: true, specialization: true }
-                },
-                opVisit: {
-                    select: { id: true, tokenNumber: true, visitDate: true }
-                },
-                admission: {
-                    select: {
-                        id: true,
-                        roomNumber: true,
-                        bedNumber: true,
-                        admissionDate: true,
-                        dischargeDate: true,
-                        status: true
+        const [orders, totalOrders] = await Promise.all([
+            prisma.diagnosticOrder.findMany({
+                where: { patientId },
+                orderBy: { createdAt: 'desc' },
+                skip,
+                take: limit,
+                include: {
+                    items: {
+                        select: {
+                            id: true,
+                            orderId: true,
+                            bodyPart: true,
+                            scanType: true,
+                            cost: true,
+                            result: true,
+                            status: true,
+                            createdAt: true,
+                            updatedAt: true
+                        }
+                    },
+                    doctor: {
+                        select: { firstName: true, lastName: true, specialization: true }
+                    },
+                    opVisit: {
+                        select: { id: true, tokenNumber: true, visitDate: true }
+                    },
+                    admission: {
+                        select: {
+                            id: true,
+                            roomNumber: true,
+                            bedNumber: true,
+                            admissionDate: true,
+                            dischargeDate: true,
+                            status: true
+                        }
                     }
                 }
-            }
-        });
+            }),
+            prisma.diagnosticOrder.count({ where: { patientId } })
+        ]);
 
         const formattedOrders = orders.map(o => {
             const isIP = Boolean(o.admissionId || o.admission);
@@ -107,9 +116,15 @@ async function _hms_GET(
             success: true,
             data: formattedOrders,
             counts: {
-                total: formattedOrders.length,
+                total: totalOrders,
                 op: opCount,
                 ip: ipCount
+            },
+            pagination: {
+                page,
+                limit,
+                total: totalOrders,
+                totalPages: Math.ceil(totalOrders / limit)
             }
         });
     } catch (error: any) {

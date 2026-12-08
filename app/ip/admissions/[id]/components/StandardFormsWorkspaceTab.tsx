@@ -416,6 +416,24 @@ export default function StandardFormsWorkspaceTab({
       .trim();
   };
 
+  const updateDailyRoundsMedStatus = (dailyRounds: any, targetKey: string, patch: Record<string, any>) => {
+    if (!dailyRounds || typeof dailyRounds !== 'object') return dailyRounds;
+    return Object.fromEntries(
+      Object.entries(dailyRounds).map(([dt, roundVal]: [string, any]) => {
+        if (!roundVal || !Array.isArray(roundVal.prescriptions)) return [dt, roundVal];
+        return [
+          dt,
+          {
+            ...roundVal,
+            prescriptions: roundVal.prescriptions.map((p: any) =>
+              normalizeDrugKey(p.name || p.medicineName || '') === targetKey ? { ...p, ...patch } : p
+            )
+          }
+        ];
+      })
+    );
+  };
+
   const handleConfirmStopMedication = () => {
     if (!stopModal) return;
     const nowStr = `${new Date().toLocaleDateString('en-GB')} ${getHospitalCurrentTime()}`;
@@ -518,8 +536,17 @@ export default function StandardFormsWorkspaceTab({
       }
     }
 
+    const updatedDailyRounds = updateDailyRoundsMedStatus(currentDocFormData.dailyRounds, targetKey, {
+      status: 'STOPPED',
+      stopType: stopType,
+      stoppedDate: nowStr,
+      stoppedReason: stopReason.trim(),
+      stoppedBy: doctorName,
+      replacementDrug: replacementDrug.trim()
+    });
+
     const updatedMarData = { ...currentMarFormData, medications: marMeds };
-    const updatedDocData = { ...currentDocFormData, prescriptions: docPrescriptions };
+    const updatedDocData = { ...currentDocFormData, prescriptions: docPrescriptions, dailyRounds: updatedDailyRounds };
     const updatedAdmData = { ...currentAdmFormData, prescriptions: admPrescriptions };
 
     // Update active screen state
@@ -637,8 +664,17 @@ export default function StandardFormsWorkspaceTab({
       }
     });
 
+    const updatedDailyRounds = updateDailyRoundsMedStatus(currentDocFormData.dailyRounds, targetKey, {
+      status: 'ACTIVE',
+      stopType: undefined,
+      stoppedDate: undefined,
+      stoppedReason: undefined,
+      stoppedBy: undefined,
+      replacementDrug: undefined
+    });
+
     const updatedMarData = { ...currentMarFormData, medications: marMeds };
-    const updatedDocData = { ...currentDocFormData, prescriptions: docPrescriptions };
+    const updatedDocData = { ...currentDocFormData, prescriptions: docPrescriptions, dailyRounds: updatedDailyRounds };
     const updatedAdmData = { ...currentAdmFormData, prescriptions: admPrescriptions };
 
     // Update active screen state
@@ -814,6 +850,256 @@ export default function StandardFormsWorkspaceTab({
     toast.success(`Removed ${medName} from Doctor Progress and Drug Chart.`);
   };
 
+  const LOCKED_DIAG_STATUSES = new Set(['BILLED', 'PAID', 'COMPLETED', 'IN_PROGRESS', 'VERIFIED']);
+  const isDiagRecordLocked = (rec: any): boolean => {
+    if (!rec) return false;
+    const s1 = String(rec.itemStatus || rec.status || '').toUpperCase();
+    const s2 = String(rec.orderStatus || '').toUpperCase();
+    return LOCKED_DIAG_STATUSES.has(s1) || LOCKED_DIAG_STATUSES.has(s2);
+  };
+
+  const handleDeleteInvestigationCrossForm = async (
+    testName: string,
+    itemIds?: string[],
+    options?: { rowIdx?: number; roundDate?: string; removeAllOccurrences?: boolean }
+  ): Promise<boolean> => {
+    const cleanName = String(testName || '').trim();
+    const targetKey = normalizeDrugKey(cleanName);
+    if (!cleanName && (!itemIds || itemIds.length === 0)) return false;
+
+    const idSet = new Set((itemIds || []).filter(Boolean));
+    // Find matching live DB records (by IDs if provided, else by testName prioritizing admissionId)
+    let matchedDbItems = idSet.size > 0
+      ? liveAdmissionDiags.filter((it: any) => it?.id && idSet.has(it.id))
+      : [];
+
+    if (matchedDbItems.length === 0 && targetKey) {
+      const admMatches = liveAdmissionDiags.filter(
+        (it: any) => it?.orderAdmissionId === admissionId && normalizeDrugKey(it.testName || it.name || it.bodyPart || it.scanType || '') === targetKey
+      );
+      const patMatches = liveAdmissionDiags.filter(
+        (it: any) => normalizeDrugKey(it.testName || it.name || it.bodyPart || it.scanType || '') === targetKey
+      );
+      matchedDbItems = admMatches.length > 0 ? admMatches : patMatches;
+    }
+
+    const lockedItem = matchedDbItems.find(isDiagRecordLocked);
+    if (lockedItem) {
+      toast.error(`Cannot delete "${cleanName}": it has already been billed or processed.`);
+      return false;
+    }
+
+    const dbIdsToDelete = Array.from(new Set([
+      ...Array.from(idSet),
+      ...matchedDbItems.map((it: any) => it.id).filter(Boolean)
+    ]));
+
+    if (admissionId && (dbIdsToDelete.length > 0 || targetKey)) {
+      try {
+        const res = await fetch(`/api/ip/admissions/${admissionId}/diagnostics`, {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            itemIds: dbIdsToDelete,
+            testName: cleanName
+          })
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || json?.success === false) {
+          toast.error(json?.error || `Cannot delete "${cleanName}".`);
+          fetchLiveAdmissionOrders();
+          return false;
+        }
+      } catch (err) {
+        console.error('Failed to delete diagnostic investigation from DB:', err);
+        toast.error('Network error while deleting investigation');
+        return false;
+      }
+    }
+
+    const removeAll = options?.removeAllOccurrences !== false && !options?.roundDate;
+    const todayStr = formatDate(new Date());
+
+    const filterInvArray = (list: any[], rowIdx?: number, singleOnly?: boolean): any[] => {
+      if (!Array.isArray(list)) return [];
+      if (typeof rowIdx === 'number' && rowIdx >= 0 && rowIdx < list.length && singleOnly) {
+        return list.filter((_, i) => i !== rowIdx);
+      }
+      let removedOnce = false;
+      return list.filter((item: any) => {
+        const n = typeof item === 'string'
+          ? item
+          : (item?.testName || item?.name || item?.service?.name || item?.testMaster?.name || '');
+        const matchesKey = targetKey ? normalizeDrugKey(n) === targetKey : false;
+        const matchesId = item?.id && dbIdsToDelete.includes(item.id);
+        if (matchesId || matchesKey) {
+          if (singleOnly && removedOnce) return true;
+          removedOnce = true;
+          return false;
+        }
+        return true;
+      });
+    };
+
+    const filterR30Tests = (tests: any[], singleOnly?: boolean): any[] => {
+      if (!Array.isArray(tests)) return [];
+      let removedOnce = false;
+      return tests.filter((t: any) => {
+        if (isDiagRecordLocked(t)) return true;
+        const n = t?.testName || t?.name || '';
+        const matchesKey = targetKey ? normalizeDrugKey(n) === targetKey : false;
+        const matchesId = t?.id && dbIdsToDelete.includes(t.id);
+        if (matchesId || matchesKey) {
+          if (singleOnly && removedOnce) return true;
+          removedOnce = true;
+          return false;
+        }
+        return true;
+      });
+    };
+
+    const singleOnly = !removeAll;
+    const formsToSave: Array<{ formCode: string; formTitle: string; formData: Record<string, any> }> = [];
+    const updatedMapPatch: Record<string, any> = {};
+
+    // Update active form data
+    let nextActiveFormData = { ...formData };
+    if (selectedFormCode === 'RH/007' && options?.roundDate && options.roundDate !== todayStr) {
+      const rounds = { ...(formData.dailyRounds || {}) };
+      const rData = rounds[options.roundDate] || { dateStr: options.roundDate };
+      rounds[options.roundDate] = {
+        ...rData,
+        investigations: filterInvArray(rData.investigations || [], options.rowIdx, singleOnly)
+      };
+      nextActiveFormData = { ...formData, dailyRounds: rounds };
+    } else if (selectedFormCode === 'RH/007') {
+      const nextInvs = filterInvArray(formData.investigations || [], options?.rowIdx, singleOnly);
+      const rounds = { ...(formData.dailyRounds || {}) };
+      if (rounds[todayStr]) {
+        rounds[todayStr] = {
+          ...rounds[todayStr],
+          investigations: filterInvArray(rounds[todayStr].investigations || [], undefined, singleOnly)
+        };
+      }
+      nextActiveFormData = { ...formData, investigations: nextInvs, dailyRounds: rounds };
+    } else {
+      nextActiveFormData = {
+        ...formData,
+        investigations: filterInvArray(formData.investigations || [], options?.rowIdx, singleOnly)
+      };
+    }
+
+    setFormData(nextActiveFormData);
+    lastSavedSnapshotRef.current = JSON.stringify(nextActiveFormData);
+
+    const activeTitle = (HOSPITAL_FORMS_REGISTRY as any)[selectedFormCode]?.title || selectedFormCode;
+    updatedMapPatch[selectedFormCode] = {
+      ...(savedFormsMap[selectedFormCode] || {}),
+      formCode: selectedFormCode,
+      formTitle: activeTitle,
+      parsedData: nextActiveFormData
+    };
+    formsToSave.push({
+      formCode: selectedFormCode,
+      formTitle: activeTitle,
+      formData: nextActiveFormData
+    });
+
+    // Cross-clean RH/006 and RH/008 if removing all occurrences of the test (e.g. from RH/006 or RH/008)
+    if (removeAll) {
+      ['RH/006', 'RH/008'].forEach((codeKey) => {
+        if (codeKey !== selectedFormCode && savedFormsMap[codeKey]?.parsedData) {
+          const prevData = savedFormsMap[codeKey].parsedData;
+          if (Array.isArray(prevData.investigations)) {
+            const nextInvs = filterInvArray(prevData.investigations, undefined, false);
+            if (nextInvs.length !== prevData.investigations.length) {
+              const nextData = { ...prevData, investigations: nextInvs };
+              const fTitle = (HOSPITAL_FORMS_REGISTRY as any)[codeKey]?.title || codeKey;
+              updatedMapPatch[codeKey] = {
+                ...savedFormsMap[codeKey],
+                parsedData: nextData
+              };
+              formsToSave.push({ formCode: codeKey, formTitle: fTitle, formData: nextData });
+            }
+          }
+        }
+      });
+    }
+
+    // Cross-clean RH/030 (Laboratory & Diagnostics Log)
+    if (selectedFormCode !== 'RH/030' && savedFormsMap['RH/030']?.parsedData) {
+      const r30Prev = savedFormsMap['RH/030'].parsedData;
+      const r30NextTests = filterR30Tests(r30Prev.tests || [], singleOnly);
+      if (r30NextTests.length !== (r30Prev.tests || []).length) {
+        const r30NextData = { ...r30Prev, tests: r30NextTests };
+        updatedMapPatch['RH/030'] = {
+          ...savedFormsMap['RH/030'],
+          formCode: 'RH/030',
+          formTitle: 'Laboratory & Diagnostics Log',
+          parsedData: r30NextData
+        };
+        formsToSave.push({
+          formCode: 'RH/030',
+          formTitle: 'Laboratory & Diagnostics Log',
+          formData: r30NextData
+        });
+      }
+    }
+
+    setSavedFormsMap(prev => ({ ...prev, ...updatedMapPatch }));
+
+    // Optimistically update live diagnostic state
+    const deletedIdSet = new Set(dbIdsToDelete);
+    setLiveAdmissionDiags(prev => prev.filter((it: any) => {
+      if (it?.id && deletedIdSet.has(it.id)) return false;
+      if (removeAll && targetKey && !isDiagRecordLocked(it)) {
+        const k = normalizeDrugKey(it.testName || it.name || it.bodyPart || it.scanType || '');
+        if (k === targetKey) return false;
+      }
+      return true;
+    }));
+    setLiveDiagnosticOrders(prev => prev
+      .map((order: any) => ({
+        ...order,
+        items: (order.items || []).filter((it: any) => {
+          if (it?.id && deletedIdSet.has(it.id)) return false;
+          if (removeAll && targetKey && !LOCKED_DIAG_STATUSES.has(String(it.status || '').toUpperCase()) && !LOCKED_DIAG_STATUSES.has(String(order.status || '').toUpperCase())) {
+            const rawName = (it.bodyPart && it.bodyPart !== 'N/A' ? it.bodyPart : it.scanType) || '';
+            if (normalizeDrugKey(rawName) === targetKey) return false;
+          }
+          return true;
+        })
+      }))
+      .filter((order: any) => (order.items || []).length > 0)
+    );
+
+    // Persist updated forms to DB
+    Promise.all(
+      formsToSave.map((item) =>
+        fetch('/api/clinical/standard-forms', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            formCode: item.formCode,
+            formTitle: item.formTitle,
+            admissionId,
+            patientId: admission?.patientId || admission?.patient?.id,
+            uhid: admission?.patient?.patientId || 'UHID',
+            formData: item.formData,
+            status: 'COMPLETED',
+            completedBy: completedBy || (admission?.doctor ? `Dr. ${admission.doctor.firstName} ${admission.doctor.lastName}` : 'Attending Doctor')
+          })
+        }).catch(err => console.error(`Auto-save ${item.formCode} after delete failed:`, err))
+      )
+    ).then(() => {
+      fetchLiveAdmissionOrders();
+      fetchSavedForms();
+    });
+
+    toast.success(`Removed "${cleanName}" from Care Plan & billing/lab queues.`);
+    return true;
+  };
+
   // Modals for OP consultation-style Investigation and Prescription screens in Inpatient
   const [showInvestigationModal, setShowInvestigationModal] = useState(false);
   const [showPrescriptionModal, setShowPrescriptionModal] = useState(false);
@@ -822,6 +1108,7 @@ export default function StandardFormsWorkspaceTab({
   const [liveAdmissionMeds, setLiveAdmissionMeds] = useState<any[]>([]);
   const [liveAdmissionDiags, setLiveAdmissionDiags] = useState<any[]>([]);
   const [liveDiagnosticOrders, setLiveDiagnosticOrders] = useState<any[]>([]);
+  const [hasLoadedLiveDiags, setHasLoadedLiveDiags] = useState(false);
 
   const anaesthetists = useMemo(() => {
     return doctors.filter(d => {
@@ -960,6 +1247,10 @@ export default function StandardFormsWorkspaceTab({
                   urgency: order.urgency || 'Routine',
                   result: it.result || '',
                   status: it.status || order.status || 'PENDING',
+                  itemStatus: it.status || 'PENDING',
+                  orderStatus: order.status || 'PENDING_PAYMENT',
+                  orderAdmissionId: order.admissionId || null,
+                  orderOpVisitId: order.opVisitId || null,
                   attachmentUrl: it.attachmentUrl || null,
                   cost: it.cost,
                   updatedAt: it.updatedAt,
@@ -971,6 +1262,7 @@ export default function StandardFormsWorkspaceTab({
           });
           setLiveDiagnosticOrders(diagsJson);
           setLiveAdmissionDiags(flatItems);
+          setHasLoadedLiveDiags(true);
         }
       }
     } catch (e) {
@@ -1034,13 +1326,237 @@ export default function StandardFormsWorkspaceTab({
     if (!existing && loading) {
       return;
     }
+
+    const mapLiveMedForForm = (m: any) => ({
+      id: m.id,
+      name: (m.medicineName || m.name || '').trim(),
+      dose: m.dosage || m.dose || '',
+      route: m.route || 'Oral',
+      interval: m.frequency || m.interval || 'Every 8 Hours (Q8H)',
+      duration: m.duration || '0 Days',
+      instructions: m.instructions || '',
+      startDate: m.startDate ? new Date(m.startDate).toLocaleDateString('en-GB') : new Date().toLocaleDateString('en-GB'),
+      prescribedBy: m.prescribedBy || (admission?.doctor ? `Dr. ${admission.doctor.firstName} ${admission.doctor.lastName}` : 'Attending Doctor'),
+      status: m.status,
+      stoppedDate: m.stoppedDate,
+      stoppedReason: m.stoppedReason,
+      stoppedBy: m.stoppedBy,
+      replacementDrug: m.replacementDrug
+    });
+
+    const collectOpPrescriptions = (adm: any): any[] => {
+      const fromStructured = extractLastOpPrescriptions(adm) || [];
+      const seenKeys = new Set<string>(
+        fromStructured.map((m: any) => (m.name || m.medicineName || '').toLowerCase().trim()).filter(Boolean)
+      );
+      const combined = [...fromStructured];
+      const opVisits = Array.isArray(adm?.patient?.opVisits) ? adm.patient.opVisits : [];
+      for (const v of opVisits) {
+        if (!v?.notes || typeof v.notes !== 'string' || !v.notes.trim().startsWith('{')) continue;
+        try {
+          const parsedNotes = JSON.parse(v.notes);
+          const noteMeds = Array.isArray(parsedNotes?.prescriptions)
+            ? parsedNotes.prescriptions
+            : (Array.isArray(parsedNotes?.prescribedMedications) ? parsedNotes.prescribedMedications : []);
+          noteMeds.forEach((m: any, idx: number) => {
+            const rawName = (m.name || m.drugName || m.medicineName || '').trim();
+            const key = rawName.toLowerCase();
+            if (!key || seenKeys.has(key)) return;
+            seenKeys.add(key);
+            combined.push({
+              id: m.id || `op-note-rx-${v.id || 'v'}-${idx}`,
+              name: rawName,
+              dose: m.dose || m.dosage || '',
+              route: m.route || 'Oral',
+              interval: m.interval || m.frequency || '1 - 0 - 0 - 1',
+              duration: m.duration || '0 Days',
+              instructions: m.instructions || m.foodTiming || '',
+              startDate: m.startDate || (v.visitDate ? new Date(v.visitDate).toLocaleDateString('en-GB') : new Date().toLocaleDateString('en-GB')),
+              prescribedBy: v.doctor ? `Dr. ${v.doctor.firstName} ${v.doctor.lastName || ''}`.trim() : (adm?.doctor ? `Dr. ${adm.doctor.firstName} ${adm.doctor.lastName || ''}`.trim() : 'OP Doctor')
+            });
+          });
+        } catch {
+          // Ignore non-JSON OP visit notes
+        }
+      }
+      return combined;
+    };
+
+    const hydrateRh009Orders = (targetObj: Record<string, any>) => {
+      const todayDateStr = formatDate(new Date());
+      const getInvName = (inv: any) => (typeof inv === 'string'
+        ? inv
+        : (inv?.testName || inv?.name || (inv?.bodyPart && inv.bodyPart !== 'N/A' ? inv.bodyPart : inv?.scanType) || inv?.service?.name || inv?.testMaster?.name || '')
+      ).trim();
+
+      // 1. Hydrate Ordered Investigations (live DB OP+IP diagnostics, admission orders, RH/006, RH/007, RH/030)
+      const admissionDbOrders = Array.isArray(admission?.diagnosticOrders)
+        ? admission.diagnosticOrders.flatMap((o: any) =>
+            o?.status === 'CANCELLED'
+              ? []
+              : (Array.isArray(o.items)
+                  ? o.items.map((it: any) => ({
+                      ...it,
+                      category: o.category || it.category || 'Laboratory',
+                      doctor: o.doctor ? `Dr. ${o.doctor.firstName} ${o.doctor.lastName || ''}`.trim() : undefined
+                    }))
+                  : [])
+          )
+        : [];
+      const r6Inv = Array.isArray(savedFormsMap['RH/006']?.parsedData?.investigations)
+        ? savedFormsMap['RH/006'].parsedData.investigations
+        : [];
+      const r7Inv = Array.isArray(savedFormsMap['RH/007']?.parsedData?.investigations)
+        ? savedFormsMap['RH/007'].parsedData.investigations
+        : [];
+      const r7DailyInv = Object.values(savedFormsMap['RH/007']?.parsedData?.dailyRounds || {})
+        .flatMap((r: any) => (Array.isArray(r?.investigations) ? r.investigations : []));
+      const r30Inv = Array.isArray(savedFormsMap['RH/030']?.parsedData?.tests)
+        ? savedFormsMap['RH/030'].parsedData.tests.map((t: any) => ({
+            id: t.id,
+            name: t.testName || t.name || '',
+            testName: t.testName || t.name || '',
+            category: t.department || t.category || 'Laboratory',
+            status: t.status || 'PENDING',
+            result: t.result || '',
+            attachmentUrl: t.attachmentUrl || null,
+            orderedBy: t.orderedBy,
+            date: t.date
+          }))
+        : [];
+
+      const liveInvByName = new Map<string, any>();
+      const liveInvById = new Map<string, any>();
+      [...(liveAdmissionDiags || []), ...admissionDbOrders].forEach((inv: any) => {
+        if (!inv || inv?.status === 'CANCELLED') return;
+        if (inv.id) liveInvById.set(String(inv.id), inv);
+        const k = getInvName(inv).toLowerCase();
+        if (k && !liveInvByName.has(k)) liveInvByName.set(k, inv);
+      });
+
+      const currentInvs = Array.isArray(targetObj.investigations)
+        ? targetObj.investigations.map((inv: any) => {
+            const k = getInvName(inv).toLowerCase();
+            const liveMatch = (inv?.id && liveInvById.get(String(inv.id))) || (k ? liveInvByName.get(k) : null);
+            return liveMatch && typeof inv === 'object'
+              ? {
+                  ...inv,
+                  status: liveMatch.status || inv.status,
+                  result: liveMatch.result || inv.result,
+                  attachmentUrl: liveMatch.attachmentUrl || inv.attachmentUrl
+                }
+              : inv;
+          })
+        : [];
+      const seenInvIds = new Set<string>(currentInvs.map((inv: any) => inv?.id).filter(Boolean).map(String));
+      const seenInvNames = new Set<string>(currentInvs.map((inv: any) => getInvName(inv).toLowerCase()).filter(Boolean));
+
+      [...(liveAdmissionDiags || []), ...admissionDbOrders, ...r6Inv, ...r7Inv, ...r7DailyInv, ...r30Inv].forEach((inv: any) => {
+        if (!inv || inv?.status === 'CANCELLED') return;
+        const name = getInvName(inv);
+        const nameKey = name.toLowerCase();
+        const idStr = inv?.id ? String(inv.id) : '';
+        if (!nameKey) return;
+        if ((idStr && seenInvIds.has(idStr)) || seenInvNames.has(nameKey)) return;
+        if (idStr) seenInvIds.add(idStr);
+        seenInvNames.add(nameKey);
+        currentInvs.push(
+          typeof inv === 'string'
+            ? { name, testName: name, category: 'Laboratory', status: 'PENDING' }
+            : {
+                ...inv,
+                name: name || inv.name,
+                testName: inv.testName || name,
+                category: inv.category || inv.department || inv.type || 'Laboratory'
+              }
+        );
+      });
+      if (currentInvs.length > 0) {
+        targetObj.investigations = currentInvs;
+      }
+
+      // 2. Hydrate Nurse Medications (RH/007, RH/006, RH/012 MAR, live DB meds, and OP prescriptions)
+      const r7TodayMeds = Array.isArray(savedFormsMap['RH/007']?.parsedData?.dailyRounds?.[todayDateStr]?.prescriptions)
+        ? savedFormsMap['RH/007'].parsedData.dailyRounds[todayDateStr].prescriptions
+        : [];
+      const r7Meds = Array.isArray(savedFormsMap['RH/007']?.parsedData?.prescriptions)
+        ? savedFormsMap['RH/007'].parsedData.prescriptions
+        : [];
+      const r6Meds = Array.isArray(savedFormsMap['RH/006']?.parsedData?.prescriptions)
+        ? savedFormsMap['RH/006'].parsedData.prescriptions
+        : [];
+      const r12Meds = Array.isArray(savedFormsMap['RH/012']?.parsedData?.medications)
+        ? savedFormsMap['RH/012'].parsedData.medications
+        : [];
+      const liveMeds = (Array.isArray(liveAdmissionMeds) ? liveAdmissionMeds : []).map(mapLiveMedForForm);
+      const opMeds = collectOpPrescriptions(admission);
+
+      const stoppedMap = new Map<string, any>();
+      [...r12Meds, ...(Array.isArray(savedFormsMap['RH/012']?.parsedData?.stoppedMeds) ? savedFormsMap['RH/012'].parsedData.stoppedMeds : []), ...r7Meds].forEach((m: any) => {
+        if (m?.status === 'STOPPED' || m?.stoppedReason || m?.isDiscontinued) {
+          const k = normalizeDrugKey(m.name || m.medicineName || '');
+          if (k && !stoppedMap.has(k)) stoppedMap.set(k, m);
+        }
+      });
+
+      const currentMeds = Array.isArray(targetObj.prescriptions) ? [...targetObj.prescriptions] : [];
+      const seenMedKeys = new Set<string>(
+        currentMeds.map((m: any) => normalizeDrugKey(m.name || m.medicineName || '')).filter(Boolean)
+      );
+
+      [...r7TodayMeds, ...r7Meds, ...r6Meds, ...r12Meds, ...liveMeds, ...opMeds].forEach((med: any, idx: number) => {
+        const rawName = (med?.name || med?.medicineName || '').trim();
+        const k = normalizeDrugKey(rawName);
+        if (!k || seenMedKeys.has(k)) return;
+        seenMedKeys.add(k);
+        currentMeds.push({
+          ...med,
+          id: med.id || `r9-rx-${Date.now()}-${idx}`,
+          name: rawName,
+          dose: med.dose || med.dosage || '',
+          route: med.route || 'Oral',
+          interval: med.interval || med.frequency || 'Every 8 Hours (Q8H)',
+          duration: med.duration || '0 Days',
+          instructions: med.instructions || '',
+          startDate: med.startDate || todayDateStr,
+          prescribedBy: med.prescribedBy || (admission?.doctor ? `Dr. ${admission.doctor.firstName} ${admission.doctor.lastName}` : 'Attending Doctor')
+        });
+      });
+
+      if (currentMeds.length > 0) {
+        targetObj.prescriptions = currentMeds.map((m: any) => {
+          const k = normalizeDrugKey(m.name || m.medicineName || '');
+          const stoppedInfo = k ? stoppedMap.get(k) : null;
+          if (!stoppedInfo) return m;
+          return {
+            ...m,
+            status: 'STOPPED',
+            stoppedDate: m.stoppedDate || stoppedInfo.stoppedDate,
+            stoppedReason: m.stoppedReason || stoppedInfo.stoppedReason || 'Stopped in Drug Chart (MAR)',
+            stoppedBy: m.stoppedBy || stoppedInfo.stoppedBy,
+            replacementDrug: m.replacementDrug || stoppedInfo.replacementDrug
+          };
+        });
+      }
+    };
+
     if (existing && existing.parsedData) {
       const merged = { ...existing.parsedData };
       // For RH/006 and RH/008, auto-fill missing OP Examination, Vitals Modifiers & Systemic Exam from last OP visit
       if (selectedFormCode === 'RH/006' || selectedFormCode === 'RH/008') {
         const lastOp = extractLastOpClinicalData(admission);
+        const onExamBoolKeys = [
+          'conscious', 'drowsy', 'oriented', 'disoriented',
+          'febrile', 'afebrile', 'pallor', 'icterus',
+          'cyanosis', 'clubbing', 'lymphadenopathy', 'edema'
+        ];
+        const hasAnySavedOnExam = onExamBoolKeys.some((k) => merged[k] === true);
         Object.keys(lastOp).forEach((k) => {
-          if (merged[k] === undefined || merged[k] === '' || merged[k] === null) {
+          if (onExamBoolKeys.includes(k)) {
+            if (!hasAnySavedOnExam && lastOp[k] === true) {
+              merged[k] = true;
+            }
+          } else if (merged[k] === undefined || merged[k] === '' || merged[k] === null) {
             merged[k] = lastOp[k];
           }
         });
@@ -1100,20 +1616,26 @@ export default function StandardFormsWorkspaceTab({
         const missingFromDb: any[] = [];
         const seenNew = new Set<string>();
 
-        liveAdmissionMeds.forEach((m: any) => {
-          const rawName = (m.medicineName || m.name || '').trim();
+        const candidateMeds = [
+          ...liveAdmissionMeds.map(mapLiveMedForForm),
+          ...collectOpPrescriptions(admission)
+        ];
+
+        candidateMeds.forEach((m: any, idx: number) => {
+          const rawName = (m.name || m.medicineName || '').trim();
           const cleanKey = rawName.toLowerCase();
           if (cleanKey && !existingNames.has(cleanKey) && !seenNew.has(cleanKey)) {
             seenNew.add(cleanKey);
             missingFromDb.push({
-              id: m.id,
+              ...m,
+              id: m.id || `op-ip-rx-${Date.now()}-${idx}`,
               name: rawName,
-              dose: m.dosage || m.dose || '',
+              dose: m.dose || m.dosage || '',
               route: m.route || 'Oral',
-              interval: m.frequency || 'Every 8 Hours (Q8H)',
+              interval: m.interval || m.frequency || 'Every 8 Hours (Q8H)',
               duration: m.duration || '0 Days',
               instructions: m.instructions || '',
-              startDate: m.startDate ? new Date(m.startDate).toLocaleDateString('en-GB') : new Date().toLocaleDateString('en-GB'),
+              startDate: m.startDate || new Date().toLocaleDateString('en-GB'),
               prescribedBy: m.prescribedBy || (admission?.doctor ? `Dr. ${admission.doctor.firstName} ${admission.doctor.lastName}` : 'Attending Doctor')
             });
           }
@@ -1126,6 +1648,10 @@ export default function StandardFormsWorkspaceTab({
         if ((!Array.isArray(merged.investigations) || merged.investigations.length === 0) && liveAdmissionDiags.length > 0) {
           merged.investigations = liveAdmissionDiags;
         }
+      }
+
+      if (selectedFormCode === 'RH/009') {
+        hydrateRh009Orders(merged);
       }
 
       // For RH/007 (Daily Doctor Rounds), manage multi-day round history:
@@ -1666,18 +2192,8 @@ export default function StandardFormsWorkspaceTab({
       const defaults = getInitialFormDefaults(selectedFormCode, admission);
       // For RH/006, auto-populate live DB prescriptions and investigations
       if (selectedFormCode === 'RH/006') {
-        const dbMeds = liveAdmissionMeds.map((m: any) => ({
-          id: m.id,
-          name: m.medicineName || m.name,
-          dose: m.dosage || m.dose || '',
-          route: m.route || 'Oral',
-          interval: m.frequency || 'Every 8 Hours (Q8H)',
-          duration: m.duration || '0 Days',
-          instructions: m.instructions || '',
-          startDate: m.startDate ? new Date(m.startDate).toLocaleDateString('en-GB') : new Date().toLocaleDateString('en-GB'),
-          prescribedBy: m.prescribedBy || (admission?.doctor ? `Dr. ${admission.doctor.firstName} ${admission.doctor.lastName}` : 'Attending Doctor')
-        }));
-        const opMeds = extractLastOpPrescriptions(admission);
+        const dbMeds = liveAdmissionMeds.map(mapLiveMedForForm);
+        const opMeds = collectOpPrescriptions(admission);
         const combinedMeds: any[] = [...dbMeds];
         const seenMedNames = new Set(dbMeds.map((m: any) => (m.name || '').toLowerCase().trim()).filter(Boolean));
         opMeds.forEach((m: any) => {
@@ -1693,6 +2209,9 @@ export default function StandardFormsWorkspaceTab({
         if (liveAdmissionDiags.length > 0) {
           defaults.investigations = liveAdmissionDiags;
         }
+      }
+      if (selectedFormCode === 'RH/009') {
+        hydrateRh009Orders(defaults);
       }
       // For RH/007 (Pending Entry), auto-populate Today's Prescriptions from RH/006, live DB meds, or last OP meds
       if (selectedFormCode === 'RH/007') {
@@ -1712,7 +2231,7 @@ export default function StandardFormsWorkspaceTab({
             instructions: m.instructions || '',
             prescribedBy: m.prescribedBy || (admission?.doctor ? `Dr. ${admission.doctor.firstName} ${admission.doctor.lastName}` : 'Attending Doctor')
           }));
-        const opMeds = (r6Meds.length === 0 && activeLiveMeds.length === 0) ? extractLastOpPrescriptions(admission) : [];
+        const opMeds = (r6Meds.length === 0 && activeLiveMeds.length === 0) ? collectOpPrescriptions(admission) : [];
         const marMeds = savedFormsMap['RH/012']?.parsedData?.medications || [];
         const stoppedSet = new Set(
           marMeds
@@ -3401,13 +3920,25 @@ export default function StandardFormsWorkspaceTab({
                       selectedFormCode,
                       formData,
                       isReadOnly ? (() => {}) : setFormData,
-                      liveDiagnosticOrders.length > 0 ? { ...admission, diagnosticOrders: liveDiagnosticOrders } : admission,
+                      hasLoadedLiveDiags ? { ...admission, diagnosticOrders: liveDiagnosticOrders } : admission,
                       doctors,
                       nurses,
                       employees,
                       selectedCustomForm,
-                      () => setShowInvestigationModal(true),
-                      () => setShowPrescriptionModal(true),
+                      () => {
+                        if (selectedFormCode === 'RH/009' && !String(formData.nurseName || '').trim()) {
+                          toast.error('Please select which Nurse is adding the investigation (mandatory)');
+                          return;
+                        }
+                        setShowInvestigationModal(true);
+                      },
+                      () => {
+                        if (selectedFormCode === 'RH/009' && !String(formData.nurseName || '').trim()) {
+                          toast.error('Please select which Nurse is adding the medication (mandatory)');
+                          return;
+                        }
+                        setShowPrescriptionModal(true);
+                      },
                       savedFormsMap,
                       (code: string) => switchFormCode(code),
                       liveAdmissionMeds,
@@ -3425,7 +3956,8 @@ export default function StandardFormsWorkspaceTab({
                         setStoppedByDoctor(defaultDoc);
                       },
                       handleResumeMedication,
-                      handleDeleteMedicationCrossForm
+                      handleDeleteMedicationCrossForm,
+                      handleDeleteInvestigationCrossForm
                     )}
                   </fieldset>
                 )}
@@ -3511,6 +4043,7 @@ export default function StandardFormsWorkspaceTab({
                   );
                   const toAppend: any[] = [];
 
+                  const nurseOrderAuthor = targetFormCode === 'RH/009' ? (formData.nurseName || '') : '';
                   (Array.isArray(newTests) ? newTests : []).forEach((t: any) => {
                     const n = (typeof t === 'string' ? t : (t?.testName || t?.name || t?.service?.name || '')).toLowerCase().trim();
                     if (!n) return;
@@ -3524,13 +4057,15 @@ export default function StandardFormsWorkspaceTab({
                         ...prevItem,
                         quantity: Number(prevItem.quantity || 1) + 1,
                         dateStr: targetRoundDate,
-                        isTodayOrder: true
+                        isTodayOrder: true,
+                        ...(nurseOrderAuthor ? { nurseName: nurseOrderAuthor, orderedBy: nurseOrderAuthor } : {})
                       };
                       toAppend.push({
                         id: t?.id || `inv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
                         name: t?.testName || t?.name || prevItem.name || prevItem.testName || 'Diagnostic Test',
                         category: t?.category || t?.department || prevItem.category || 'Laboratory',
-                        dateStr: targetRoundDate
+                        dateStr: targetRoundDate,
+                        ...(nurseOrderAuthor ? { nurseName: nurseOrderAuthor, orderedBy: nurseOrderAuthor } : {})
                       });
                     } else {
                       const newItem = {
@@ -3541,7 +4076,8 @@ export default function StandardFormsWorkspaceTab({
                         notes: t?.notes || '',
                         quantity: 1,
                         dateStr: targetRoundDate,
-                        isTodayOrder: true
+                        isTodayOrder: true,
+                        ...(nurseOrderAuthor ? { nurseName: nurseOrderAuthor, orderedBy: nurseOrderAuthor } : {})
                       };
                       updatedInvestigations.push(newItem);
                       toAppend.push(newItem);
@@ -3617,7 +4153,7 @@ export default function StandardFormsWorkspaceTab({
                         result: '',
                         normalRange: '',
                         status: 'PENDING',
-                        orderedBy: completedBy || (admission?.doctor ? `Dr. ${admission.doctor.firstName} ${admission.doctor.lastName}` : 'Attending Doctor')
+                        orderedBy: inv.nurseName || inv.orderedBy || completedBy || (admission?.doctor ? `Dr. ${admission.doctor.firstName} ${admission.doctor.lastName}` : 'Attending Doctor')
                       });
                     }
                   });

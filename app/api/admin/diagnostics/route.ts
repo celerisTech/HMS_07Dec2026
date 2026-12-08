@@ -2,14 +2,10 @@ import { withAuth } from '@/lib/api-auth';
 import { NextRequest, NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 import prisma from '@/lib/prisma';
-
-let cachedMasterTests: any = null;
-let lastMasterTestsFetch = 0;
-const MASTER_TTL = 60000; // 60s cache
+import { serverCache } from '@/lib/services/server-cache.service';
 
 function invalidateMasterDiagnosticsCache() {
-    cachedMasterTests = null;
-    lastMasterTestsFetch = 0;
+    serverCache.invalidatePrefix('master:diagnostics');
 }
 
 function parseTestRecord(test: any) {
@@ -42,10 +38,20 @@ async function _hms_GET(request: NextRequest) {
         const search = searchParams.get('search');
         const forceFresh = searchParams.get('fresh') === 'true';
 
-        // Default query without filters is heavily used across pages
+        // Default query without filters is heavily used across pages (L1 + Redis cached)
         const isDefault = !category && !search;
-        if (!forceFresh && isDefault && cachedMasterTests && Date.now() - lastMasterTestsFetch < MASTER_TTL) {
-            return NextResponse.json(cachedMasterTests);
+        if (isDefault) {
+            const responsePayload = await serverCache.getOrSet(
+                'master:diagnostics:all',
+                async () => {
+                    const rawTests: any[] = await prisma.$queryRawUnsafe(
+                        'SELECT id, code, testName, category, subCategory, section, specimen, method, price, parameters, createdAt, updatedAt FROM diagnostic_tests ORDER BY category ASC, testName ASC'
+                    );
+                    return { success: true, data: rawTests.map(parseTestRecord) };
+                },
+                { freshTtlMs: 120_000, staleTtlMs: 600_000, forceFresh }
+            );
+            return NextResponse.json(responsePayload);
         }
 
         let query = 'SELECT id, code, testName, category, subCategory, section, specimen, method, price, parameters, createdAt, updatedAt FROM diagnostic_tests WHERE 1=1';
@@ -70,11 +76,6 @@ async function _hms_GET(request: NextRequest) {
         const rawTests: any[] = await prisma.$queryRawUnsafe(query, ...params);
         const tests = rawTests.map(parseTestRecord);
         const responsePayload = { success: true, data: tests };
-
-        if (isDefault) {
-            cachedMasterTests = responsePayload;
-            lastMasterTestsFetch = Date.now();
-        }
 
         return NextResponse.json(responsePayload);
     } catch (error: any) {

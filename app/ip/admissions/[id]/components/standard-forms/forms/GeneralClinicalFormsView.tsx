@@ -115,6 +115,11 @@ export interface FormProps {
   completedBy?: string;
   onOpenSignatureModal?: (role: 'NURSE' | 'DOCTOR' | 'INCHARGE' | 'DUTY_NURSE', title: string) => void;
   onOpenStopMedModal?: (medIndex: number, medName: string, source: 'RH007' | 'RH012') => void;
+  onDeleteInvestigation?: (
+    testName: string,
+    itemIds?: string[],
+    options?: { rowIdx?: number; roundDate?: string; removeAllOccurrences?: boolean }
+  ) => Promise<boolean> | void;
 }
 
 export default function GeneralClinicalFormsView({
@@ -134,6 +139,7 @@ export default function GeneralClinicalFormsView({
   completedBy = '',
   onOpenSignatureModal,
   onOpenStopMedModal,
+  onDeleteInvestigation,
 }: FormProps) {
   const [savingBaseline, setSavingBaseline] = React.useState(false);
   const [isBaselineSaved, setIsBaselineSaved] = React.useState(false);
@@ -708,14 +714,31 @@ export default function GeneralClinicalFormsView({
       const handleSyncClinicalHistoryToRH006 = () => {
         const pastMed = clinicalContext.pastMedicalHistoryDisplay || 
           (admission?.patient?.medicalHistory?.[0]?.chronicConditions || admission?.patient?.medicalHistory?.[0]?.preExistingDiseases || '');
-        setData(prev => ({
-          ...prev,
-          pastMedicalHistory: pastMed || prev.pastMedicalHistory || 'None / Nil',
-          pastSurgicalHistory: prev.pastSurgicalHistory || clinicalContext.pastSurgeriesDisplay,
-          chiefComplaints: cleanChiefComplaints(prev.chiefComplaints || admission?.chiefComplaint || admission?.notes || ''),
-          provisionalDiagnosis: prev.provisionalDiagnosis || admission?.diagnosis || ''
-        }));
-        toast.success('Synchronized medical history and past surgeries from patient record');
+        const lastOp = extractLastOpClinicalData(admission);
+        const onExamKeys = [
+          'conscious', 'drowsy', 'oriented', 'disoriented',
+          'febrile', 'afebrile', 'pallor', 'icterus',
+          'cyanosis', 'clubbing', 'lymphadenopathy', 'edema'
+        ];
+        setData(prev => {
+          const hasAnyPrevExam = onExamKeys.some((k) => prev[k] === true);
+          const examPatch: Record<string, any> = {};
+          if (!hasAnyPrevExam) {
+            onExamKeys.forEach((k) => {
+              if (lastOp[k] === true) examPatch[k] = true;
+            });
+          }
+          return {
+            ...prev,
+            ...examPatch,
+            hydration: prev.hydration || lastOp.hydration || '',
+            pastMedicalHistory: pastMed || prev.pastMedicalHistory || 'None / Nil',
+            pastSurgicalHistory: prev.pastSurgicalHistory || clinicalContext.pastSurgeriesDisplay,
+            chiefComplaints: cleanChiefComplaints(prev.chiefComplaints || admission?.chiefComplaint || admission?.notes || ''),
+            provisionalDiagnosis: prev.provisionalDiagnosis || admission?.diagnosis || ''
+          };
+        });
+        toast.success('Synchronized OP Examination, medical history, and past surgeries from patient record');
       };
 
       return (
@@ -1341,7 +1364,7 @@ export default function GeneralClinicalFormsView({
                     const key = normalizeTestKey(rawName);
                     if (key) {
                       const arr = dbOrderItemsMap.get(key) || [];
-                      arr.push({ ...it, doctor: o.doctor });
+                      arr.push({ ...it, orderStatus: o.status, doctor: o.doctor });
                       dbOrderItemsMap.set(key, arr);
                     }
                   });
@@ -1392,6 +1415,12 @@ export default function GeneralClinicalFormsView({
                             const category = typeof t === 'object' ? (t.category || t.department || t.type || 'Laboratory') : 'Laboratory';
                             const localQty = typeof t === 'object' ? Number(t.quantity || 1) : 1;
                             const dbItems = dbOrderItemsMap.get(normalizeTestKey(name)) || [];
+                            const isBilledOrLocked = dbItems.some((it: any) => {
+                              const s1 = String(it?.itemStatus || it?.status || '').toUpperCase();
+                              const s2 = String(it?.orderStatus || '').toUpperCase();
+                              return ['BILLED', 'PAID', 'COMPLETED', 'IN_PROGRESS', 'VERIFIED'].includes(s1) ||
+                                ['BILLED', 'PAID', 'COMPLETED', 'IN_PROGRESS', 'VERIFIED'].includes(s2);
+                            });
                             const qty = Math.max(localQty, dbItems.length);
                             const isExpanded = expandedInvOrderIdx === idx;
                             const orderTimesList = dbItems.length > 0
@@ -1468,14 +1497,27 @@ export default function GeneralClinicalFormsView({
                                 <td className="p-1.5 text-center">
                                   <button
                                     type="button"
-                                    onClick={() => {
-                                      const next = data.investigations.filter((_: any, i: number) => i !== idx);
-                                      updateField('investigations', next);
+                                    onClick={async () => {
+                                      if (isBilledOrLocked) {
+                                        toast.error(`Cannot delete "${name}": it is already billed or processed.`);
+                                        return;
+                                      }
+                                      if (onDeleteInvestigation) {
+                                        const ids = dbItems.map((it: any) => it?.id).filter(Boolean);
+                                        await onDeleteInvestigation(name, ids, { rowIdx: idx, removeAllOccurrences: true });
+                                      } else {
+                                        const next = data.investigations.filter((_: any, i: number) => i !== idx);
+                                        updateField('investigations', next);
+                                      }
                                     }}
-                                    className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition cursor-pointer"
-                                    title="Remove test"
+                                    className={`p-1 rounded transition ${
+                                      isBilledOrLocked
+                                        ? 'text-amber-600 bg-amber-50/70 cursor-not-allowed'
+                                        : 'text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer'
+                                    }`}
+                                    title={isBilledOrLocked ? 'Already billed — cannot delete' : 'Remove test'}
                                   >
-                                    <Trash2 size={12} />
+                                    {isBilledOrLocked ? <Lock size={12} /> : <Trash2 size={12} />}
                                   </button>
                                 </td>
                               </tr>
@@ -1745,7 +1787,7 @@ export default function GeneralClinicalFormsView({
       const allStoppedMeds = Array.from(stoppedMedsMap.values());
 
       const combinedMedMap = new Map();
-      [...docFormMeds, ...(Array.isArray(r12Meds) ? r12Meds : []), ...(liveAdmissionMeds || [])].forEach((m: any) => {
+      [...docFormMeds, ...(Array.isArray(r12Meds) ? r12Meds : []), ...(liveAdmissionMeds || []), ...(Array.isArray(data?.prescriptions) ? data.prescriptions : [])].forEach((m: any) => {
         const name = (m.name || m.medicineName || '').trim();
         const key = normalizeTestKey(name);
         if (key && !combinedMedMap.has(key)) {
@@ -2093,7 +2135,7 @@ export default function GeneralClinicalFormsView({
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
-                {/* Mandatory Nurse Selector for Medication Orders */}
+                {/* Mandatory Nurse Selector for Investigations & Medication Orders */}
                 <div className="flex items-center gap-1.5">
                   <label className="text-[10.5px] font-bold text-slate-700 uppercase whitespace-nowrap">
                     Nurse <span className="text-red-600">*</span>
@@ -2107,7 +2149,7 @@ export default function GeneralClinicalFormsView({
                         : 'border-teal-300 bg-teal-50/50 text-teal-950 focus:ring-teal-500/20'
                     }`}
                   >
-                    <option value="">Select Nurse (Mandatory for Meds)...</option>
+                    <option value="">Select Nurse (Mandatory)...</option>
                     {(Array.isArray(nurses) ? nurses : []).map((n: any, idx: number) => {
                       const nName = n.fullName || `Nurse ${n.firstName || ''} ${n.lastName || ''}`.trim() || n.name || `Staff ${idx + 1}`;
                       return (
@@ -2122,7 +2164,13 @@ export default function GeneralClinicalFormsView({
                 {onOpenInvestigation && (
                   <button
                     type="button"
-                    onClick={onOpenInvestigation}
+                    onClick={() => {
+                      if (!String(data.nurseName || '').trim()) {
+                        toast.error('Please select which Nurse is adding the investigation (mandatory)');
+                        return;
+                      }
+                      onOpenInvestigation();
+                    }}
                     className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-[11px] font-bold flex items-center gap-1 shadow-2xs cursor-pointer transition"
                   >
                     <Activity size={12} />
@@ -2161,7 +2209,13 @@ export default function GeneralClinicalFormsView({
                     {onOpenInvestigation && (
                       <button
                         type="button"
-                        onClick={onOpenInvestigation}
+                        onClick={() => {
+                          if (!String(data.nurseName || '').trim()) {
+                            toast.error('Please select which Nurse is adding the investigation (mandatory)');
+                            return;
+                          }
+                          onOpenInvestigation();
+                        }}
                         className="text-[10px] text-indigo-700 hover:text-indigo-900 bg-indigo-100 hover:bg-indigo-200 font-bold px-2 py-0.5 rounded border border-indigo-300 transition cursor-pointer flex items-center gap-1"
                       >
                         <Plus size={10} />
@@ -2185,10 +2239,28 @@ export default function GeneralClinicalFormsView({
                           {data.investigations.map((t: any, idx: number) => {
                             const tName = typeof t === 'string' ? t : (t.testName || t.name || t.service?.name || 'Laboratory');
                             const dept = typeof t === 'object' ? (t.category || t.department || t.type || 'Laboratory') : 'Laboratory';
+                            const tKey = normalizeTestKey(tName);
+                            const matchedDbItems = (Array.isArray(liveAdmissionDiags) ? liveAdmissionDiags : []).filter((it: any) => {
+                              if (it?.status === 'CANCELLED') return false;
+                              const rName = (it?.bodyPart && it.bodyPart !== 'N/A' ? it.bodyPart : it?.scanType) || it?.testName || it?.name || '';
+                              return normalizeTestKey(rName) === tKey;
+                            });
+                            const isNurseInvLocked = matchedDbItems.some((it: any) => {
+                              const s1 = String(it?.itemStatus || it?.status || '').toUpperCase();
+                              const s2 = String(it?.orderStatus || '').toUpperCase();
+                              return ['BILLED', 'PAID', 'COMPLETED', 'IN_PROGRESS', 'VERIFIED'].includes(s1) ||
+                                ['BILLED', 'PAID', 'COMPLETED', 'IN_PROGRESS', 'VERIFIED'].includes(s2);
+                            });
+                            const addedBy = typeof t === 'object' ? (t.nurseName || t.orderedBy || '') : '';
                             return (
                               <tr key={idx} className="divide-x divide-slate-200 hover:bg-slate-50">
                                 <td className="p-1.5 text-center font-bold text-slate-500">{idx + 1}</td>
-                                <td className="p-1.5 font-bold text-slate-900">{tName}</td>
+                                <td className="p-1.5 font-bold text-slate-900">
+                                  <div>{tName}</div>
+                                  {addedBy && (
+                                    <div className="text-[9.5px] text-indigo-700 font-semibold">By: {addedBy}</div>
+                                  )}
+                                </td>
                                 <td className="p-1.5 text-center">
                                   <span className="px-1.5 py-0.5 bg-indigo-50 text-indigo-700 rounded text-[10px] font-semibold border border-indigo-200">
                                     {dept}
@@ -2197,11 +2269,26 @@ export default function GeneralClinicalFormsView({
                                 <td className="p-1.5 text-center">
                                   <button
                                     type="button"
-                                    onClick={() => updateField('investigations', data.investigations.filter((_: any, i: number) => i !== idx))}
-                                    className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition cursor-pointer"
-                                    title="Remove test"
+                                    onClick={async () => {
+                                      if (isNurseInvLocked) {
+                                        toast.error(`Cannot delete "${tName}": it is already billed or processed.`);
+                                        return;
+                                      }
+                                      if (onDeleteInvestigation) {
+                                        const ids = matchedDbItems.map((it: any) => it?.id).filter(Boolean);
+                                        await onDeleteInvestigation(tName, ids, { rowIdx: idx, removeAllOccurrences: true });
+                                      } else {
+                                        updateField('investigations', data.investigations.filter((_: any, i: number) => i !== idx));
+                                      }
+                                    }}
+                                    className={`p-1 rounded transition ${
+                                      isNurseInvLocked
+                                        ? 'text-amber-600 bg-amber-50/70 cursor-not-allowed'
+                                        : 'text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer'
+                                    }`}
+                                    title={isNurseInvLocked ? 'Already billed — cannot delete' : 'Remove test'}
                                   >
-                                    <Trash2 size={12} />
+                                    {isNurseInvLocked ? <Lock size={12} /> : <Trash2 size={12} />}
                                   </button>
                                 </td>
                               </tr>

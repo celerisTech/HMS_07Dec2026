@@ -4,26 +4,24 @@ import { AsyncLocalStorage } from 'async_hooks';
 
 let PrismaClientClass: any;
 
-if (!process.env.VERCEL) {
-    try {
-        const customPath = path.resolve(process.cwd(), 'node_modules/prisma-client-custom');
-        if (typeof eval !== 'undefined') {
-            const nativeRequire = eval('require');
-            try {
-                if (nativeRequire.cache) {
-                    Object.keys(nativeRequire.cache).forEach((k) => {
-                        if (k.includes('prisma-client-custom')) {
-                            delete nativeRequire.cache[k];
-                        }
-                    });
-                }
-            } catch (_) {}
-            const mod = nativeRequire(customPath);
-            PrismaClientClass = mod.PrismaClient || mod.default?.PrismaClient;
-        }
-    } catch (e) {
-        console.warn('[Prisma] Native require fallback to bundled import:', e);
+try {
+    const customPath = path.resolve(process.cwd(), 'node_modules/prisma-client-custom');
+    if (typeof eval !== 'undefined') {
+        const nativeRequire = eval('require');
+        try {
+            if (nativeRequire.cache) {
+                Object.keys(nativeRequire.cache).forEach((k) => {
+                    if (k.includes('prisma-client-custom')) {
+                        delete nativeRequire.cache[k];
+                    }
+                });
+            }
+        } catch (_) {}
+        const mod = nativeRequire(customPath);
+        PrismaClientClass = mod.PrismaClient || mod.default?.PrismaClient;
     }
+} catch (e) {
+    console.warn('[Prisma] Native require fallback to bundled import:', e);
 }
 
 if (!PrismaClientClass) {
@@ -84,10 +82,26 @@ if (process.env.DATABASE_URL) {
     }
 }
 
+function buildTunedDbUrl(rawUrl?: string): string | undefined {
+    if (!rawUrl) return undefined;
+    try {
+        const hasQuery = rawUrl.includes('?');
+        const additions: string[] = [];
+        if (!rawUrl.includes('connection_limit=')) additions.push('connection_limit=15');
+        if (!rawUrl.includes('pool_timeout=')) additions.push('pool_timeout=20');
+        if (additions.length === 0) return rawUrl;
+        return `${rawUrl}${hasQuery ? '&' : '?'}${additions.join('&')}`;
+    } catch {
+        return rawUrl;
+    }
+}
+
+const tunedDbUrl = buildTunedDbUrl(process.env.DATABASE_URL);
+
 const clientConfig: any = {
-    datasources: process.env.DATABASE_URL ? {
+    datasources: tunedDbUrl ? {
         db: {
-            url: process.env.DATABASE_URL,
+            url: tunedDbUrl,
         },
     } : undefined,
     log: isDev ? [
@@ -126,5 +140,14 @@ if (isDev && !globalForPrisma.prisma) {
 }
 
 if (process.env.NODE_ENV !== 'production') globalForPrisma.prisma = prisma;
+
+// Non-blocking connection pool warmup to eliminate cold-start TCP/MySQL handshake penalty (~2.6s) on first user request
+const globalForWarmup = globalThis as unknown as { __prismaWarmedUp?: boolean };
+if (!globalForWarmup.__prismaWarmedUp && process.env.DATABASE_URL) {
+    globalForWarmup.__prismaWarmedUp = true;
+    Promise.resolve()
+        .then(() => (prisma as any).$queryRawUnsafe('SELECT 1'))
+        .catch(() => {});
+}
 
 export default prisma;

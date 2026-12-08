@@ -6,9 +6,6 @@ import {
   Calendar, Building2, Package, Loader2,
   Table as TableIcon, FileBarChart, ShieldCheck
 } from "lucide-react";
-// @ts-ignore
-import { jsPDF } from "jspdf/dist/jspdf.umd.min.js";
-import html2canvas from "html2canvas";
 import { formatDate } from "@/lib/utils/format";
 
 interface AssetReportsModalProps {
@@ -86,6 +83,12 @@ export default function AssetReportsModal({ isOpen, onClose, assets }: AssetRepo
       const element = pdfTemplateRef.current;
       element.style.display = 'block';
       
+      const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
+        import("html2canvas"),
+        // @ts-ignore
+        import("jspdf/dist/jspdf.umd.min.js"),
+      ]);
+
       const canvas = await html2canvas(element, {
         scale: 2,
         useCORS: true,

@@ -224,18 +224,26 @@ export default function IpDashboard() {
     notes: '',
   });
 
-  useEffect(() => {
+  const loadDoctorsIfNeeded = useCallback(() => {
+    const cached = hmsStore.get<any[]>('ip_active_doctors', true);
+    if (cached) {
+      setAllDoctors(cached);
+      return;
+    }
+    if (allDoctors.length > 0) return;
     fetch('/api/employees?type=DOCTOR&status=ACTIVE&limit=100')
       .then(r => r.json())
       .then(res => {
         if (res.success && Array.isArray(res.data)) {
           setAllDoctors(res.data);
+          hmsStore.set('ip_active_doctors', res.data, 300000);
         }
       })
       .catch(() => {});
-  }, []);
+  }, [allDoctors.length]);
 
   const handleOpenEditModal = (admission: Admission) => {
+    loadDoctorsIfNeeded();
     setActiveActionMenuId(null);
     setEditingAdmission(admission);
     setEditFormData({
@@ -335,8 +343,18 @@ export default function IpDashboard() {
   useEffect(() => { if (viewMode === 'history') fetchHistory(); }, [viewMode]);
   useEffect(() => {
     if (viewMode === 'history' || viewMode === 'wards' || viewMode === 'consultant-visits') return;
-    const interval = setInterval(fetchDashboardData, 30000);
-    return () => clearInterval(interval);
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      fetchDashboardData();
+    }, 30000);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') fetchDashboardData();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [fetchDashboardData, viewMode]);
 
   const admissions = viewMode === 'history' ? dischargedAdmissions : (stats?.activeAdmissions || []);

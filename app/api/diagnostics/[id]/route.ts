@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getSession } from '@/lib/session';
 import { invalidateDiagnosticsCache } from '../cache';
+import { invalidateInvestigationQueueCache } from '../../billing/investigations/cache';
 
 async function _hms_GET(request: NextRequest, { params }: { params: { id: string } }) {
     try {
@@ -122,11 +123,34 @@ async function _hms_DELETE(request: NextRequest, { params }: { params: { id: str
             return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
         }
 
-        await prisma.diagnosticOrderItem.delete({
-            where: { id: params.id }
+        const existing = await prisma.diagnosticOrderItem.findUnique({
+            where: { id: params.id },
+            select: { id: true, orderId: true }
+        });
+
+        if (!existing) {
+            return NextResponse.json({ success: false, error: 'Diagnostic item not found' }, { status: 404 });
+        }
+
+        await prisma.$transaction(async (tx) => {
+            await tx.diagnosticOrderItem.delete({
+                where: { id: params.id }
+            });
+
+            if (existing.orderId) {
+                const remainingCount = await tx.diagnosticOrderItem.count({
+                    where: { orderId: existing.orderId }
+                });
+                if (remainingCount === 0) {
+                    await tx.diagnosticOrder.delete({
+                        where: { id: existing.orderId }
+                    });
+                }
+            }
         });
 
         invalidateDiagnosticsCache();
+        invalidateInvestigationQueueCache();
 
         return NextResponse.json({ success: true, message: 'Diagnostic item deleted' });
     } catch (error) {

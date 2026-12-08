@@ -7,9 +7,6 @@ import {
   CheckCircle2, Clock, AlertTriangle, ListFilter,
   Download, RefreshCw
 } from "lucide-react";
-// @ts-ignore - Importing from dist to force UMD version and avoid node.js detection issues
-import { jsPDF } from "jspdf/dist/jspdf.umd.min.js";
-import html2canvas from "html2canvas";
 import { formatDate, formatDateTime, formatCurrency } from "@/lib/utils/format";
 
 interface AssetFullHistoryModalProps {
@@ -69,6 +66,12 @@ export default function AssetFullHistoryModal({ isOpen, onCloseAction, assetId }
       element.style.top = '0';
       element.style.width = '800px';
       
+      const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
+        import("html2canvas"),
+        // @ts-ignore - Importing from dist to force UMD version and avoid node.js detection issues
+        import("jspdf/dist/jspdf.umd.min.js"),
+      ]);
+
       // @ts-ignore
       const canvas = await html2canvas(element, {
         scale: 2,

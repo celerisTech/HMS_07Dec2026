@@ -1,14 +1,13 @@
-import { withAuth } from '@/lib/api-auth';
+import { withAuth, AuthenticatedRequest } from '@/lib/api-auth';
 import { NextRequest, NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 import { prisma } from '@/lib/prisma';
-import { getSession } from '@/lib/session';
 import { generatePaymentRequestNumber } from '@/lib/utils/cashier';
 
 async function _hms_GET(request: NextRequest) {
     try {
-        const session = await getSession();
-        if (!session) {
+        const user = (request as AuthenticatedRequest).user;
+        if (!user) {
             return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
         }
 
@@ -20,9 +19,12 @@ async function _hms_GET(request: NextRequest) {
         const startDate = searchParams.get('startDate');
         const endDate = searchParams.get('endDate');
         const exactDate = searchParams.get('date');
-        const search = searchParams.get('search');
+        const search = searchParams.get('search')?.trim();
+        const limitParam = parseInt(searchParams.get('limit') || '200', 10);
+        const take = Number.isFinite(limitParam) ? Math.min(Math.max(limitParam, 1), 200) : 200;
 
         const where: any = {};
+        const andConditions: any[] = [];
 
         if (status !== 'ALL') {
             where.status = status;
@@ -30,10 +32,12 @@ async function _hms_GET(request: NextRequest) {
 
         if (type) {
             if (type === 'NEW_PATIENT') {
-                where.OR = [
-                    { requestType: 'NEW_PATIENT' },
-                    { registrationFee: { gt: 0 } }
-                ];
+                andConditions.push({
+                    OR: [
+                        { requestType: 'NEW_PATIENT' },
+                        { registrationFee: { gt: 0 } }
+                    ]
+                });
             } else if (type.includes(',')) {
                 where.requestType = { in: type.split(',') };
             } else {
@@ -72,17 +76,23 @@ async function _hms_GET(request: NextRequest) {
         }
 
         if (search) {
-            where.OR = [
-                { patientName: { contains: search, mode: 'insensitive' } },
-                { requestNumber: { contains: search, mode: 'insensitive' } },
-                { patientId: { contains: search, mode: 'insensitive' } },
-                { ledgerName: { contains: search, mode: 'insensitive' } }
-            ];
+            andConditions.push({
+                OR: [
+                    { patientName: { startsWith: search } },
+                    { requestNumber: { startsWith: search } },
+                    { patientId: { startsWith: search } },
+                    { ledgerName: { startsWith: search } }
+                ]
+            });
+        }
+
+        if (andConditions.length > 0) {
+            where.AND = andConditions;
         }
 
         let requests = await prisma.cashierPaymentRequest.findMany({
             where,
-            take: 200,
+            take,
             include: {
                 admission: {
                     select: {
@@ -101,7 +111,7 @@ async function _hms_GET(request: NextRequest) {
         // Virtual Assets Integration - Only if user is looking for assets/expenses or all types
         if ((status === 'ALL' || status === 'PAID') && (!type || type.includes('ASSET_PURCHASE') || type.includes('ASSET_AMC'))) {
             const assetWhere: any = {};
-            
+
             // Apply same date filters to assets
             if (exactDate) {
                 const startOfDay = new Date(exactDate);
@@ -111,21 +121,43 @@ async function _hms_GET(request: NextRequest) {
                 assetWhere.createdAt = { gte: startOfDay, lte: endOfDay };
             } else if (startDate || endDate) {
                 assetWhere.createdAt = {};
-                if (startDate) assetWhere.createdAt.gte = new Date(startDate);
-                if (endDate) assetWhere.createdAt.lte = new Date(endDate);
+                if (startDate) {
+                    const start = new Date(startDate);
+                    start.setHours(0, 0, 0, 0);
+                    assetWhere.createdAt.gte = start;
+                }
+                if (endDate) {
+                    const end = new Date(endDate);
+                    end.setHours(23, 59, 59, 999);
+                    assetWhere.createdAt.lte = end;
+                }
             }
 
             if (search) {
                 assetWhere.OR = [
-                    { name: { contains: search, mode: 'insensitive' } },
-                    { assetCode: { contains: search, mode: 'insensitive' } },
-                    { supplier: { name: { contains: search, mode: 'insensitive' } } }
+                    { name: { startsWith: search } },
+                    { assetCode: { startsWith: search } },
+                    { supplier: { name: { startsWith: search } } }
                 ];
             }
 
             const assets = await prisma.asset.findMany({
                 where: assetWhere,
-                include: { supplier: true }
+                take,
+                orderBy: { createdAt: 'desc' },
+                select: {
+                    id: true,
+                    assetCode: true,
+                    name: true,
+                    purchaseCost: true,
+                    amcCost: true,
+                    amcVendor: true,
+                    amcStartDate: true,
+                    supplierId: true,
+                    createdAt: true,
+                    updatedAt: true,
+                    supplier: { select: { name: true } }
+                }
             });
 
             const virtualRequests: any[] = [];
@@ -148,7 +180,7 @@ async function _hms_GET(request: NextRequest) {
                         supplierId: asset.supplierId
                     });
                 }
-                
+
                 // Asset AMC Expense
                 if (asset.amcCost && (!type || type.includes('ASSET_AMC'))) {
                     virtualRequests.push({
@@ -169,9 +201,11 @@ async function _hms_GET(request: NextRequest) {
                 }
             });
 
-            requests = [...requests, ...virtualRequests].sort((a, b) => 
-                new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-            );
+            if (virtualRequests.length > 0) {
+                requests = [...requests, ...virtualRequests]
+                    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+                    .slice(0, take);
+            }
         }
 
         return NextResponse.json({ success: true, data: requests });
@@ -183,8 +217,8 @@ async function _hms_GET(request: NextRequest) {
 
 async function _hms_POST(request: NextRequest) {
     try {
-        const session = await getSession();
-        if (!session) {
+        const user = (request as AuthenticatedRequest).user;
+        if (!user) {
             return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
         }
 
@@ -200,17 +234,16 @@ async function _hms_POST(request: NextRequest) {
 
         let finalAmount = parseFloat(amount.toString());
         let regFee = 0;
-        let originalRegRequestId = null;
+        let originalRegRequestId: string | null = null;
         let createdOpVisitId = opVisitId;
 
         // If it's a consultation, check if there's a pending registration fee for the patient
         if (requestType === 'CONSULTATION' && patientId) {
-            // NEW: Create the OPVisit immediately so it shows in the "Billing" station on the dashboard
+            // Create the OPVisit immediately so it shows in the "Billing" station on the dashboard
             if (opVisitData) {
                 try {
                     const visitData = JSON.parse(opVisitData);
-                    
-                    // Generate token number early using date boundary range
+
                     let startOfDay: Date;
                     let endOfDay: Date;
                     if (visitData.visitDate && typeof visitData.visitDate === 'string' && visitData.visitDate.includes('-')) {
@@ -223,39 +256,47 @@ async function _hms_POST(request: NextRequest) {
                         endOfDay = new Date(startOfDay);
                         endOfDay.setDate(endOfDay.getDate() + 1);
                     }
-                    
-                    const lastVisit = await prisma.oPVisit.findFirst({
-                        where: {
-                            doctorId: visitData.doctorId,
-                            visitDate: {
-                                gte: startOfDay,
-                                lt: endOfDay,
-                            },
-                        },
-                        orderBy: { tokenNumber: 'desc' },
-                        select: { tokenNumber: true },
-                    });
-                    const tokenNumber = lastVisit ? lastVisit.tokenNumber + 1 : 1;
 
-                    const newVisit = await prisma.oPVisit.create({
-                        data: {
-                            visitDate: startOfDay,
-                            tokenNumber,
-                            patientId: visitData.patientId,
-                            doctorId: visitData.doctorId,
-                            visitType: visitData.visitType || null,
-                            chiefComplaint: visitData.chiefComplaint || null,
-                            notes: visitData.notes || null,
-                            weight: visitData.weight || null,
-                            height: visitData.height || null,
-                            bloodPressure: visitData.bloodPressure || null,
-                            saturation: visitData.saturation || null,
-                            pulseRate: visitData.pulseRate || null,
-                            status: 'REGISTERED',
-                            currentStation: 'BILLING', // Put them in Billing station immediately
+                    for (let attempt = 0; attempt < 3; attempt++) {
+                        try {
+                            const lastVisit = await prisma.oPVisit.findFirst({
+                                where: {
+                                    doctorId: visitData.doctorId,
+                                    visitDate: {
+                                        gte: startOfDay,
+                                        lt: endOfDay,
+                                    },
+                                },
+                                orderBy: { tokenNumber: 'desc' },
+                                select: { tokenNumber: true },
+                            });
+                            const tokenNumber = lastVisit ? lastVisit.tokenNumber + 1 : 1;
+
+                            const newVisit = await prisma.oPVisit.create({
+                                data: {
+                                    visitDate: startOfDay,
+                                    tokenNumber,
+                                    patientId: visitData.patientId,
+                                    doctorId: visitData.doctorId,
+                                    visitType: visitData.visitType || null,
+                                    chiefComplaint: visitData.chiefComplaint || null,
+                                    notes: visitData.notes || null,
+                                    weight: visitData.weight || null,
+                                    height: visitData.height || null,
+                                    bloodPressure: visitData.bloodPressure || null,
+                                    saturation: visitData.saturation || null,
+                                    pulseRate: visitData.pulseRate || null,
+                                    status: 'REGISTERED',
+                                    currentStation: 'BILLING',
+                                }
+                            });
+                            createdOpVisitId = newVisit.id;
+                            break;
+                        } catch (err: any) {
+                            if (err?.code === 'P2002' && attempt < 2) continue;
+                            throw err;
                         }
-                    });
-                    createdOpVisitId = newVisit.id;
+                    }
                 } catch (e) {
                     console.error('Error creating pre-visit for billing:', e);
                 }
@@ -266,7 +307,8 @@ async function _hms_POST(request: NextRequest) {
                     patientId,
                     requestType: 'NEW_PATIENT',
                     status: 'PENDING'
-                }
+                },
+                select: { id: true, amount: true }
             });
 
             if (pendingRegFee) {
@@ -287,7 +329,7 @@ async function _hms_POST(request: NextRequest) {
             opVisitData,
             amount: finalAmount,
             status: 'PENDING',
-            requestedBy: session.username,
+            requestedBy: user.username,
             invoiceNumber,
             ledgerName,
             supplierId,
@@ -299,22 +341,19 @@ async function _hms_POST(request: NextRequest) {
             createPayload.notes = `Includes Registration Fee of ₹${regFee.toFixed(2)}`;
         }
 
-        const newRequest = await prisma.cashierPaymentRequest.create({
-            data: createPayload
-        });
-
-        // If we merged a registration fee, mark the original as MERGED
-        if (originalRegRequestId) {
-            const updatePayload: any = {
-                status: 'MERGED',
-                notes: `Merged into Consultation Request ${requestNumber}`
-            };
-
-            await prisma.cashierPaymentRequest.update({
-                where: { id: originalRegRequestId },
-                data: updatePayload
-            });
-        }
+        const newRequest = originalRegRequestId
+            ? await prisma.$transaction(async (tx) => {
+                const created = await tx.cashierPaymentRequest.create({ data: createPayload });
+                await tx.cashierPaymentRequest.update({
+                    where: { id: originalRegRequestId! },
+                    data: {
+                        status: 'MERGED',
+                        notes: `Merged into Consultation Request ${requestNumber}`
+                    }
+                });
+                return created;
+            })
+            : await prisma.cashierPaymentRequest.create({ data: createPayload });
 
         return NextResponse.json({ success: true, data: newRequest });
     } catch (error) {

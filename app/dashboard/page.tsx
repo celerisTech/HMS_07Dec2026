@@ -252,6 +252,7 @@ export default function Home() {
         }
     }, [dateFilterType, selectedDate, startDate, endDate]);
 
+    // Authenticate / refresh user profile once on mount (not on every date filter change)
     useEffect(() => {
         const currentUser = authService.getCurrentUser();
         if (!currentUser) {
@@ -271,7 +272,9 @@ export default function Home() {
                 }
             })
             .catch(() => { });
+    }, []);
 
+    useEffect(() => {
         const cached = dashboardCache.getAnalytics();
         if (cached && dateFilterType === 'single') {
             setAnalytics(cached);
@@ -291,12 +294,25 @@ export default function Home() {
         };
         fetchPendingOrders();
 
+        // Visibility-aware polling: pause background polling when tab is hidden
         const refreshInterval = setInterval(() => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
             fetchAnalytics(true);
             fetchPendingOrders();
         }, 30000);
 
-        return () => clearInterval(refreshInterval);
+        const handleVisibility = () => {
+            if (document.visibilityState === 'visible') {
+                fetchAnalytics(true);
+                fetchPendingOrders();
+            }
+        };
+        document.addEventListener('visibilitychange', handleVisibility);
+
+        return () => {
+            clearInterval(refreshInterval);
+            document.removeEventListener('visibilitychange', handleVisibility);
+        };
     }, [dateFilterType, selectedDate, startDate, endDate, fetchAnalytics]);
 
     // Grouped Left Sidebar Navigation (filtered by role permissions)

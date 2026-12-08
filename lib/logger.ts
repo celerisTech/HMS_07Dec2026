@@ -3,9 +3,8 @@ import DailyRotateFile from 'winston-daily-rotate-file';
 import path from 'path';
 import fs from 'fs';
 
-const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
 const logsDir = path.resolve(process.cwd(), 'logs');
-if (!isServerless && !fs.existsSync(logsDir)) {
+if (!fs.existsSync(logsDir)) {
     try {
         fs.mkdirSync(logsDir, { recursive: true });
     } catch {
@@ -77,41 +76,34 @@ const phiRedactionFormat = winston.format((info) => {
     return info;
 });
 
-// File transports are disabled on serverless/read-only filesystems (e.g., Vercel)
-const fileTransports = isServerless
-    ? []
-    : [
-          new DailyRotateFile({
-              filename: path.join(logsDir, 'app-%DATE%.log'),
-              datePattern: 'YYYY-MM-DD',
-              maxSize: '20m',
-              maxFiles: '14d',
-              zippedArchive: true,
-              level: 'info',
-          }),
-          new DailyRotateFile({
-              filename: path.join(logsDir, 'error-%DATE%.log'),
-              datePattern: 'YYYY-MM-DD',
-              maxSize: '20m',
-              maxFiles: '30d',
-              zippedArchive: true,
-              level: 'error',
-          }),
-      ];
+// Daily rotating transport for general application logs
+const appRotateTransport = new DailyRotateFile({
+    filename: path.join(logsDir, 'app-%DATE%.log'),
+    datePattern: 'YYYY-MM-DD',
+    maxSize: '20m',
+    maxFiles: '14d',
+    zippedArchive: true,
+    level: 'info',
+});
 
-const auditTransports = isServerless
-    ? [new winston.transports.Console()]
-    : [
-          new DailyRotateFile({
-              filename: path.join(logsDir, 'audit-%DATE%.log'),
-              datePattern: 'YYYY-MM-DD',
-              maxSize: '50m',
-              maxFiles: '90d',
-              zippedArchive: true,
-          }),
-      ];
+// Daily rotating transport for error logs
+const errorRotateTransport = new DailyRotateFile({
+    filename: path.join(logsDir, 'error-%DATE%.log'),
+    datePattern: 'YYYY-MM-DD',
+    maxSize: '20m',
+    maxFiles: '30d',
+    zippedArchive: true,
+    level: 'error',
+});
 
-const useConsoleTransport = isServerless || process.env.NODE_ENV !== 'production';
+// Dedicated audit log transport
+const auditRotateTransport = new DailyRotateFile({
+    filename: path.join(logsDir, 'audit-%DATE%.log'),
+    datePattern: 'YYYY-MM-DD',
+    maxSize: '50m',
+    maxFiles: '90d',
+    zippedArchive: true,
+});
 
 export const logger = winston.createLogger({
     level: process.env.LOG_LEVEL || (process.env.NODE_ENV === 'production' ? 'info' : 'debug'),
@@ -121,24 +113,19 @@ export const logger = winston.createLogger({
         winston.format.json()
     ),
     transports: [
-        ...fileTransports,
-        ...(useConsoleTransport
+        appRotateTransport,
+        errorRotateTransport,
+        ...(process.env.NODE_ENV !== 'production'
             ? [
                   new winston.transports.Console({
-                      format: isServerless
-                          ? winston.format.combine(
-                                winston.format.timestamp(),
-                                phiRedactionFormat(),
-                                winston.format.json()
-                            )
-                          : winston.format.combine(
-                                winston.format.colorize(),
-                                winston.format.timestamp({ format: 'HH:mm:ss' }),
-                                winston.format.printf(({ timestamp, level, message, ...meta }) => {
-                                    const metaStr = Object.keys(meta).length ? JSON.stringify(meta) : '';
-                                    return `[${timestamp}] ${level}: ${message} ${metaStr}`;
-                                })
-                            ),
+                      format: winston.format.combine(
+                          winston.format.colorize(),
+                          winston.format.timestamp({ format: 'HH:mm:ss' }),
+                          winston.format.printf(({ timestamp, level, message, ...meta }) => {
+                              const metaStr = Object.keys(meta).length ? JSON.stringify(meta) : '';
+                              return `[${timestamp}] ${level}: ${message} ${metaStr}`;
+                          })
+                      ),
                   }),
               ]
             : []),
@@ -152,5 +139,5 @@ export const auditLogger = winston.createLogger({
         phiRedactionFormat(),
         winston.format.json()
     ),
-    transports: auditTransports,
+    transports: [auditRotateTransport],
 });

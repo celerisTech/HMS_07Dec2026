@@ -191,35 +191,42 @@ export default function RouteAccessGuard({ children }: { children: React.ReactNo
         setAccessState(allowed ? 'allowed' : 'denied');
 
         if (allowed && pathname !== '/dashboard' && pathname !== '/dashboard/flow') {
-            try {
-                const normalizePath = (p: string) => {
-                    if (p.startsWith('/op/visits')) return '/op/visits';
-                    if (p.startsWith('/op/register')) return '/op/register';
-                    if (p.startsWith('/op/daily-collection')) return '/op/daily-collection';
-                    if (p.startsWith('/ip/admissions/new')) return '/ip/admissions/new';
-                    if (p.startsWith('/ip/consultant-visits')) return '/ip/consultant-visits';
-                    if (p.startsWith('/ip')) return '/ip/dashboard';
-                    if (p.startsWith('/patients/new')) return '/patients/new';
-                    if (p.startsWith('/patients')) return '/patients';
-                    if (p.startsWith('/billing/investigation')) return '/billing/investigation';
-                    if (p.startsWith('/billing/ip')) return '/billing/investigation?type=IP';
-                    if (p.startsWith('/billing')) return '/billing/invoices';
-                    if (p.startsWith('/diagnostics')) return '/diagnostics';
-                    if (p.startsWith('/appointments')) return '/appointments';
-                    if (p.startsWith('/cashier')) return '/cashier';
-                    if (p.startsWith('/inventory') || p.startsWith('/pharmacy')) return '/inventory/stock';
-                    if (p.startsWith('/admin/assets')) return '/admin/assets';
-                    if (p.startsWith('/users') || p.startsWith('/employees')) return '/users';
-                    if (p.startsWith('/settings')) return '/settings';
-                    return p;
-                };
-                const key = normalizePath(pathname);
-                const raw = localStorage.getItem('hms_frequent_pages');
-                const counts: Record<string, number> = raw ? JSON.parse(raw) : {};
-                counts[key] = (counts[key] || 0) + 1;
-                localStorage.setItem('hms_frequent_pages', JSON.stringify(counts));
-            } catch {
-                // ignore storage errors
+            const recordFrequentPage = () => {
+                try {
+                    const normalizePath = (p: string) => {
+                        if (p.startsWith('/op/visits')) return '/op/visits';
+                        if (p.startsWith('/op/register')) return '/op/register';
+                        if (p.startsWith('/op/daily-collection')) return '/op/daily-collection';
+                        if (p.startsWith('/ip/admissions/new')) return '/ip/admissions/new';
+                        if (p.startsWith('/ip/consultant-visits')) return '/ip/consultant-visits';
+                        if (p.startsWith('/ip')) return '/ip/dashboard';
+                        if (p.startsWith('/patients/new')) return '/patients/new';
+                        if (p.startsWith('/patients')) return '/patients';
+                        if (p.startsWith('/billing/investigation')) return '/billing/investigation';
+                        if (p.startsWith('/billing/ip')) return '/billing/investigation?type=IP';
+                        if (p.startsWith('/billing')) return '/billing/invoices';
+                        if (p.startsWith('/diagnostics')) return '/diagnostics';
+                        if (p.startsWith('/appointments')) return '/appointments';
+                        if (p.startsWith('/cashier')) return '/cashier';
+                        if (p.startsWith('/inventory') || p.startsWith('/pharmacy')) return '/inventory/stock';
+                        if (p.startsWith('/admin/assets')) return '/admin/assets';
+                        if (p.startsWith('/users') || p.startsWith('/employees')) return '/users';
+                        if (p.startsWith('/settings')) return '/settings';
+                        return p;
+                    };
+                    const key = normalizePath(pathname);
+                    const raw = localStorage.getItem('hms_frequent_pages');
+                    const counts: Record<string, number> = raw ? JSON.parse(raw) : {};
+                    counts[key] = (counts[key] || 0) + 1;
+                    localStorage.setItem('hms_frequent_pages', JSON.stringify(counts));
+                } catch {
+                    // ignore storage errors
+                }
+            };
+            if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+                (window as any).requestIdleCallback(recordFrequentPage);
+            } else {
+                setTimeout(recordFrequentPage, 0);
             }
         }
     }, [pathname, isPublic]);

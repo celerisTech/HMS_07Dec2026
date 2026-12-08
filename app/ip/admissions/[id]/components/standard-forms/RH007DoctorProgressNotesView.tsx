@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Calendar, Activity, Stethoscope, CheckCircle, CheckCircle2,
-  Trash2, Zap, Copy, ChevronDown, ChevronRight,
+  Trash2, Zap, Copy, ChevronDown, ChevronRight, Lock,
   Pill, RefreshCw, ArrowUpDown, Loader2, Plus, ClipboardList, Sparkles, AlertTriangle,
   Clock, Pencil, Check
 } from 'lucide-react';
@@ -23,6 +23,11 @@ export interface RH007DoctorProgressNotesViewProps {
   onOpenStopMedModal?: (medIndex: number, medName: string, source: 'RH007' | 'RH012') => void;
   onResumeMedication?: (medName: string) => void;
   onDeleteMedication?: (medName: string) => void;
+  onDeleteInvestigation?: (
+    testName: string,
+    itemIds?: string[],
+    options?: { rowIdx?: number; roundDate?: string; removeAllOccurrences?: boolean }
+  ) => Promise<boolean> | void;
 }
 
 export default function RH007DoctorProgressNotesView({
@@ -37,7 +42,8 @@ export default function RH007DoctorProgressNotesView({
   onOpenInvestigation,
   onOpenPrescription,
   onOpenStopMedModal,
-  onResumeMedication
+  onResumeMedication,
+  onDeleteInvestigation
 }: RH007DoctorProgressNotesViewProps) {
   // ── Hospital Stay & Admission Dates (Standard Excel DD/MM/YYYY) ──
   const admissionDateStr = formatDate(admission?.admissionDate || admission?.createdAt || '04/11/2026');
@@ -1323,10 +1329,46 @@ export default function RH007DoctorProgressNotesView({
     return diagsGroupedByDate[selectedRoundDate] || [];
   }, [selectedRoundDate, todayDateStr, data.investigations, dailyRounds, diagsGroupedByDate]);
 
-  const handleClearTodayOrders = () => {
+  const LOCKED_DIAG_SET = new Set(['BILLED', 'PAID', 'COMPLETED', 'IN_PROGRESS', 'VERIFIED']);
+  const normalizeInvKey = (val: string) => String(val || '').toLowerCase().replace(/[^a-z0-9]/g, '').trim();
+  const findMatchedDbDiags = (name: string) => {
+    const k = normalizeInvKey(name);
+    if (!k) return [];
+    return (Array.isArray(liveAdmissionDiags) ? liveAdmissionDiags : []).filter((it: any) => {
+      if (it?.status === 'CANCELLED') return false;
+      const rName = (it?.bodyPart && it.bodyPart !== 'N/A' ? it.bodyPart : it?.scanType) || it?.testName || it?.name || '';
+      return normalizeInvKey(rName) === k;
+    });
+  };
+  const isDbDiagLocked = (it: any) => {
+    const s1 = String(it?.itemStatus || it?.status || '').toUpperCase();
+    const s2 = String(it?.orderStatus || '').toUpperCase();
+    return LOCKED_DIAG_SET.has(s1) || LOCKED_DIAG_SET.has(s2);
+  };
+
+  const handleClearTodayOrders = async () => {
     updateField('prescriptions', []);
-    updateField('investigations', []);
-    toast.success("Today's round active stack cleared. (0 medications ordered)");
+    const lockedNames: string[] = [];
+    const remainingInvs: any[] = [];
+    for (const inv of todayInvestigations) {
+      const n = typeof inv === 'string' ? inv : (inv?.testName || inv?.name || inv?.service?.name || '');
+      const dbMatches = findMatchedDbDiags(n);
+      if (dbMatches.some(isDbDiagLocked)) {
+        lockedNames.push(n);
+        remainingInvs.push(inv);
+      } else if (onDeleteInvestigation && n) {
+        const ids = dbMatches.map((d: any) => d?.id).filter(Boolean);
+        await onDeleteInvestigation(n, ids.length > 0 ? [ids[0]] : undefined, { roundDate: todayDateStr, removeAllOccurrences: false });
+      }
+    }
+    if (!onDeleteInvestigation) {
+      updateField('investigations', remainingInvs);
+    }
+    if (lockedNames.length > 0) {
+      toast.warning(`Kept ${lockedNames.length} already-billed test(s): ${lockedNames.join(', ')}`);
+    } else {
+      toast.success("Today's round active stack cleared. (0 medications ordered)");
+    }
   };
 
   const handleReorderMedForToday = (med: any, customDuration?: string) => {
@@ -2561,6 +2603,14 @@ export default function RH007DoctorProgressNotesView({
                   {todayInvestigations.map((t: any, idx: number) => {
                     const name = typeof t === 'string' ? t : (t.testName || t.name || t.service?.name || 'Lab Test');
                     const dept = typeof t === 'object' ? (t.category || t.department || 'Laboratory') : 'Laboratory';
+                    const matchedDb = findMatchedDbDiags(name);
+                    const specificMatch = typeof t === 'object' && t?.id
+                      ? matchedDb.find((d: any) => d.id === t.id)
+                      : undefined;
+                    const unbilledMatch = matchedDb.find((d: any) => !isDbDiagLocked(d));
+                    const isInvLocked = specificMatch
+                      ? isDbDiagLocked(specificMatch)
+                      : (matchedDb.length > 0 && !unbilledMatch);
                     return (
                       <tr
                         key={idx}
@@ -2579,7 +2629,20 @@ export default function RH007DoctorProgressNotesView({
                         <td className="py-2 px-3 text-center">
                           <button
                             type="button"
-                            onClick={() => {
+                            onClick={async () => {
+                              if (isInvLocked) {
+                                toast.error(`Cannot delete "${name}": it is already billed or processed.`);
+                                return;
+                              }
+                              if (onDeleteInvestigation) {
+                                const targetId = specificMatch?.id || unbilledMatch?.id;
+                                await onDeleteInvestigation(name, targetId ? [targetId] : undefined, {
+                                  rowIdx: idx,
+                                  roundDate: selectedRoundDate,
+                                  removeAllOccurrences: false
+                                });
+                                return;
+                              }
                               const nextInvs = todayInvestigations.filter((_: any, i: number) => i !== idx);
                               if (isViewingToday) {
                                 updateField('investigations', nextInvs);
@@ -2592,10 +2655,14 @@ export default function RH007DoctorProgressNotesView({
                                 updateField('dailyRounds', updatedDaily);
                               }
                             }}
-                            className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition cursor-pointer"
-                            title="Remove test"
+                            className={`p-1 rounded transition ${
+                              isInvLocked
+                                ? 'text-amber-600 bg-amber-50/70 cursor-not-allowed'
+                                : 'text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer'
+                            }`}
+                            title={isInvLocked ? 'Already billed — cannot delete' : 'Remove test'}
                           >
-                            <Trash2 size={13} />
+                            {isInvLocked ? <Lock size={13} /> : <Trash2 size={13} />}
                           </button>
                         </td>
                       </tr>

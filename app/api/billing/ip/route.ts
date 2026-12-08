@@ -4,6 +4,7 @@ export const dynamic = 'force-dynamic';
 import { prisma } from '@/lib/prisma';
 import { ipBillSchema } from '@/lib/validations/billing';
 import { BillType, PaymentMode } from 'prisma-client-custom';
+import { getNextSequenceValue } from '@/lib/services/sequence.service';
 
 // Generate unique bill number: IPB-YYYYMMDD-XXXX
 async function generateBillNumber(): Promise<string> {
@@ -11,24 +12,15 @@ async function generateBillNumber(): Promise<string> {
   const dateStr = today.toISOString().split('T')[0].replace(/-/g, '');
   const prefix = `IPB-${dateStr}-`;
 
-  // Find the last bill number for today
-  // Type assertion needed until Prisma client is regenerated
-  const lastBill = await prisma.bill.findFirst({
-    where: {
-      billNumber: {
-        startsWith: prefix,
-      },
-    },
-    orderBy: {
-      billNumber: 'desc',
-    },
+  const sequence = await getNextSequenceValue(`IPB-${dateStr}`, async () => {
+    const lastBill = await prisma.bill.findFirst({
+      where: { billNumber: { startsWith: prefix } },
+      orderBy: { billNumber: 'desc' },
+      select: { billNumber: true },
+    });
+    const lastSequence = lastBill ? parseInt(lastBill.billNumber.split('-')[2] || '0', 10) : 0;
+    return !isNaN(lastSequence) ? lastSequence : 0;
   });
-
-  let sequence = 1;
-  if (lastBill) {
-    const lastSequence = parseInt(lastBill.billNumber.split('-')[2] || '0');
-    sequence = lastSequence + 1;
-  }
 
   const sequenceStr = sequence.toString().padStart(4, '0');
   return `${prefix}${sequenceStr}`;
@@ -39,12 +31,20 @@ async function _hms_POST(request: NextRequest) {
     const body = await request.json();
     const validatedData = ipBillSchema.parse(body);
 
-    // Verify admission exists
+    // Verify admission exists (lean doctor select excludes photoUrl LongText)
     const admission = await prisma.admission.findUnique({
       where: { id: validatedData.admissionId },
       include: {
         patient: true,
-        doctor: true,
+        doctor: {
+          select: {
+            id: true,
+            employeeCode: true,
+            firstName: true,
+            lastName: true,
+            specialization: true,
+          },
+        },
       },
     });
 

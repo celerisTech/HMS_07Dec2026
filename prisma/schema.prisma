@@ -1,7 +1,6 @@
 generator client {
-  provider      = "prisma-client-js"
-  output        = "../node_modules/prisma-client-custom"
-  binaryTargets = ["native", "rhel-openssl-3.0.x"]
+  provider = "prisma-client-js"
+  output   = "../node_modules/prisma-client-custom"
 }
 
 datasource db {
@@ -818,6 +817,8 @@ model CashierPaymentRequest {
   @@index([assetId], map: "cashier_payment_requests_assetId_fkey")
   @@index([supplierId], map: "cashier_payment_requests_supplierId_fkey")
   @@index([createdAt])
+  @@index([admissionId, requestType, status], map: "idx_cpr_adm_type_status")
+  @@index([status, createdAt], map: "idx_cpr_status_created")
   @@map("cashier_payment_requests")
 }
 
@@ -994,6 +995,7 @@ model Asset {
   @@index([bedId])
   @@index([supplierId])
   @@index([name])
+  @@index([createdAt])
   @@map("assets")
 }
 

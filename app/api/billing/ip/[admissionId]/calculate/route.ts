@@ -23,7 +23,7 @@ async function _hms_GET(
     }
 
     // ⚡ Parallel DB fetch: fetch admission, wards (if not cached), procedures, consumables, returns, medications & master pricing concurrently
-    let allWards: any[] | null = ipServerCache.getAdmissionsList('__all_wards_cache__');
+    let allWards: any[] | null = ipServerCache.getAllWards();
 
     const [
       admission,
@@ -35,11 +35,20 @@ async function _hms_GET(
       wardsResult
     ] = await Promise.all([
       prisma.admission.findUnique({
-        where: { id: admissionId },
-        include: {
-          patient: true,
-          doctor: true
+      where: { id: admissionId },
+      include: {
+        patient: true,
+        doctor: {
+          select: {
+            id: true,
+            employeeCode: true,
+            firstName: true,
+            lastName: true,
+            specialization: true,
+            consultationFee: true,
+          }
         }
+      }
       }),
       prisma.iPProcedure.findMany({
         where: { admissionId }
@@ -112,7 +121,7 @@ async function _hms_GET(
 
     if (!allWards && wardsResult) {
       allWards = wardsResult as any[];
-      ipServerCache.setAdmissionsList('__all_wards_cache__', allWards);
+      ipServerCache.setAllWards(allWards);
     }
     const wardsList = (allWards || []) as any[];
 

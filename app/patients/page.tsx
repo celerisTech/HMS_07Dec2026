@@ -25,6 +25,7 @@ export default function PatientsPage() {
   const [patients, setPatients] = useState<Patient[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(25);
   const [totalRecords, setTotalRecords] = useState(0);
@@ -36,36 +37,49 @@ export default function PatientsPage() {
   const [patientToDelete, setPatientToDelete] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
+  // Debounce search input (300ms) so typing does not fire a DB query per keystroke
   useEffect(() => {
-    const cacheKey = `patients_list_${search}_${page}_${pageSize}`;
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search);
+    }, search === '' ? 0 : 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const cacheKey = `patients_list_${debouncedSearch}_${page}_${pageSize}`;
     const cached = hmsStore.get<{ data: Patient[]; total: number; totalPages: number }>(cacheKey);
     if (cached) {
       setPatients(cached.data);
       setTotalRecords(cached.total);
       setTotalPages(cached.totalPages);
       setLoading(false);
-      fetchPatients(false);
+      fetchPatients(false, debouncedSearch, controller.signal);
     } else {
       setLoading(true);
-      fetchPatients(true);
+      fetchPatients(true, debouncedSearch, controller.signal);
     }
-  }, [search, page, pageSize]);
+    return () => controller.abort();
+  }, [debouncedSearch, page, pageSize]);
 
-  const fetchPatients = async (showSpinner = true) => {
+  const fetchPatients = async (showSpinner = true, searchQuery = debouncedSearch, signal?: AbortSignal) => {
     if (showSpinner) setLoading(true);
     try {
       const result = await patientService.getPatients({
-        search,
+        search: searchQuery,
         page,
         limit: pageSize,
+        signal,
       });
+
+      if (result.cancelled) return;
 
       if (result.success) {
         setPatients(result.data);
         setTotalRecords(result.pagination.total);
         const calcTotalPages = result.pagination.totalPages || Math.ceil(result.pagination.total / pageSize) || 1;
         setTotalPages(calcTotalPages);
-        const cacheKey = `patients_list_${search}_${page}_${pageSize}`;
+        const cacheKey = `patients_list_${searchQuery}_${page}_${pageSize}`;
         hmsStore.set(cacheKey, { data: result.data, total: result.pagination.total, totalPages: calcTotalPages }, 120000);
       } else {
         if (showSpinner) {
@@ -75,6 +89,7 @@ export default function PatientsPage() {
         }
       }
     } catch (error) {
+      if (signal?.aborted) return;
       console.error('Error fetching patients:', error);
       if (showSpinner) {
         setPatients([]);
@@ -82,7 +97,9 @@ export default function PatientsPage() {
         toast.error('Failed to load patients. Please check your connection.');
       }
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+      }
     }
   };
 
@@ -215,7 +232,10 @@ export default function PatientsPage() {
               <span>New Patient Intake</span>
             </button>
             <button
-              onClick={() => fetchPatients()}
+              onClick={() => {
+                hmsStore.clearStartsWith('patients_list_');
+                fetchPatients(true, debouncedSearch);
+              }}
               className="px-4 py-1.5 bg-[#16a34a] hover:bg-[#15803d] text-white text-xs font-semibold rounded shadow-xs transition-colors cursor-pointer flex items-center gap-1"
             >
               <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />

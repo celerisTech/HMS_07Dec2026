@@ -26,42 +26,88 @@ async function _hms_GET(
         }
 
         const patientId = patient.id;
+        const searchParams = request.nextUrl.searchParams;
+        const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
+        const limit = Math.min(Math.max(1, parseInt(searchParams.get('limit') || '50', 10) || 50), 100);
+        const skip = (page - 1) * limit;
 
-        // 1. Fetch OP Prescriptions with items and visit
-        const opPrescriptions = await prisma.oPPrescription.findMany({
-            where: {
-                opVisit: { patientId }
-            },
-            orderBy: { createdAt: 'desc' },
-            include: {
-                items: true,
-                opVisit: {
-                    select: {
-                        id: true,
-                        tokenNumber: true,
-                        visitDate: true,
-                        doctor: {
-                            select: { firstName: true, lastName: true, specialization: true }
+        // Run OP prescriptions, IP inpatient medications, and regular medications in parallel with bounded limits
+        const [opPrescriptions, ipAdmissions, regularMedications] = await Promise.all([
+            prisma.oPPrescription.findMany({
+                where: {
+                    opVisit: { patientId }
+                },
+                orderBy: { createdAt: 'desc' },
+                skip,
+                take: limit,
+                include: {
+                    items: {
+                        select: {
+                            id: true,
+                            medicineName: true,
+                            dosage: true,
+                            frequency: true,
+                            duration: true,
+                            instructions: true,
+                        }
+                    },
+                    opVisit: {
+                        select: {
+                            id: true,
+                            tokenNumber: true,
+                            visitDate: true,
+                            doctor: {
+                                select: { firstName: true, lastName: true, specialization: true }
+                            }
                         }
                     }
                 }
-            }
-        });
-
-        // 2. Fetch IP Inpatient Admissions with medications
-        const ipAdmissions = await prisma.admission.findMany({
-            where: { patientId },
-            include: {
-                ipMedications: true,
-                doctor: {
-                    select: { firstName: true, lastName: true }
+            }),
+            prisma.admission.findMany({
+                where: { patientId },
+                take: limit,
+                select: {
+                    id: true,
+                    ipMedications: {
+                        take: limit,
+                        orderBy: { createdAt: 'desc' },
+                        select: {
+                            id: true,
+                            medicineName: true,
+                            dosage: true,
+                            frequency: true,
+                            route: true,
+                            duration: true,
+                            startDate: true,
+                            endDate: true,
+                            notes: true,
+                            createdAt: true,
+                        }
+                    },
+                    doctor: {
+                        select: { firstName: true, lastName: true }
+                    }
+                },
+                orderBy: { admissionDate: 'desc' }
+            }).catch(() => []),
+            prisma.patientRegularMedication.findMany({
+                where: { patientId },
+                take: limit,
+                orderBy: { createdAt: 'desc' },
+                select: {
+                    id: true,
+                    medicationName: true,
+                    dosage: true,
+                    frequency: true,
+                    reason: true,
+                    startDate: true,
+                    isActive: true,
                 }
-            },
-            orderBy: { admissionDate: 'desc' }
-        }).catch(() => []);
+            }).catch(() => [])
+        ]);
 
-        const ipMedications = ipAdmissions.flatMap(adm =>
-            adm.ipMedications.map(m => ({
+        const ipMedications = ipAdmissions.flatMap((adm: any) =>
+            adm.ipMedications.map((m: any) => ({
                 id: m.id,
                 admissionNumber: `ADM-${adm.id.slice(0, 8).toUpperCase()}`,
                 medicineName: m.medicineName,
@@ -76,12 +122,6 @@ async function _hms_GET(
                 createdAt: m.createdAt
             }))
         );
-
-        // 3. Fetch Regular Medications on file
-        const regularMedications = await prisma.patientRegularMedication.findMany({
-            where: { patientId },
-            orderBy: { createdAt: 'desc' }
-        }).catch(() => []);
 
         return NextResponse.json({
             success: true,

@@ -298,6 +298,7 @@ function OPVisitDetailsContent() {
   const initialLoadedRef = useRef<boolean>(false);
   const lastSavedPayloadStrRef = useRef<string>('');
   const isSavingRef = useRef<boolean>(false);
+  const hasPendingLocalDraftRef = useRef<boolean>(false);
   const performSaveConsultationRef = useRef<((opts?: { silent?: boolean; isAutoSave?: boolean }) => Promise<boolean>) | null>(null);
 
   const handleNavigateBack = useCallback(async () => {
@@ -337,6 +338,166 @@ function OPVisitDetailsContent() {
     fetchVisitDetails();
   }, [params.id]);
 
+  const liveLabSyncInFlightRef = useRef(false);
+
+  const applyCompletedLabAutoFill = useCallback((diagnosticOrders: any[]) => {
+    const normKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9+]/g, '');
+    const matchInvKey = (rawLabel: string): string | null => {
+      const n = normKey(rawLabel);
+      if (!n) return null;
+      if (n === 'hb' || n.includes('haemoglobin') || n.includes('hemoglobin')) return 'hb';
+      if (n === 'tlc' || n.includes('totalwbc') || n === 'wbc' || n.includes('wbccount') || n.includes('leucocyte') || n.includes('leukocyte')) return 'tlc';
+      if (n === 'plt' || n.includes('platelet')) return 'plt';
+      if (n === 'urea' || n.includes('bloodurea') || n === 'bun') return 'urea';
+      if (n === 'creat' || n.includes('creatinine') || n === 'screat') return 'creat';
+      if (n.includes('egfr')) return 'egfr';
+      if (n === 'na' || n === 'na+' || n.includes('sodium')) return 'na';
+      if (n === 'k' || n === 'k+' || n.includes('potassium')) return 'k';
+      if (n.includes('hco3') || n.includes('bicarbonate')) return 'hco3';
+      if (n === 'rbs' || n.includes('randombloodsugar') || n.includes('randomglucose')) return 'rbs';
+      if (n === 'fbs' || n.includes('fastingbloodsugar') || n.includes('fastingglucose')) return 'fbs';
+      if (n === 'ppbs' || n.includes('postprandial') || n.includes('ppbloodsugar')) return 'ppbs';
+      if (n.includes('hba1c') || n.includes('glycatedh')) return 'hba1c';
+      if (n === 'ecg' || n.includes('electrocardiogram')) return 'ecg';
+      if (n === 'tchol' || n.includes('totalcholesterol') || n.includes('cholesteroltotal')) return 'tchol';
+      if (n === 'tgl' || n.includes('triglyceride')) return 'tgl';
+      if (n === 'ldl' || n.includes('ldlcholesterol')) return 'ldl';
+      return null;
+    };
+
+    const autoInv: Record<string, string> = {};
+    for (const order of (diagnosticOrders || [])) {
+      for (const item of (order.items || [])) {
+        if (String(item.status || '').toUpperCase() !== 'COMPLETED' || !item.result) continue;
+        const testLabel = item.bodyPart && item.bodyPart !== 'N/A' ? item.bodyPart : (item.scanType || '');
+        let parsed: any = null;
+        if (typeof item.result === 'object') {
+          parsed = item.result;
+        } else if (typeof item.result === 'string') {
+          const t = item.result.trim();
+          if (t.startsWith('{') && t.endsWith('}')) {
+            try { parsed = JSON.parse(t); } catch { parsed = { text: t }; }
+          } else {
+            parsed = { text: t };
+          }
+        }
+        if (!parsed) continue;
+
+        if (Array.isArray(parsed.parameters)) {
+          for (const p of parsed.parameters) {
+            const val = p?.value !== undefined && p?.value !== null ? String(p.value).trim() : '';
+            if (!val) continue;
+            const k = matchInvKey(String(p.name || ''));
+            if (k && !autoInv[k]) autoInv[k] = val;
+          }
+        }
+        for (const [rawK, rawV] of Object.entries(parsed)) {
+          if (['parameters', 'findings', 'impression', 'summary', 'attachmentUrl', 'completedDate', 'scanType', 'testName', 'patientName', 'bodyPart', 'text'].includes(rawK)) continue;
+          if (typeof rawV === 'object' || rawV === null || rawV === undefined) continue;
+          const val = String(rawV).trim();
+          if (!val) continue;
+          const k = matchInvKey(rawK);
+          if (k && !autoInv[k]) autoInv[k] = val;
+        }
+        const singleKey = matchInvKey(testLabel);
+        if (singleKey && !autoInv[singleKey]) {
+          const fallbackVal = singleKey === 'ecg'
+            ? (parsed.impression || parsed.findings || parsed.text || '')
+            : (parsed.text || parsed.impression || parsed.findings || '');
+          if (String(fallbackVal).trim()) {
+            autoInv[singleKey] = String(fallbackVal).trim();
+          }
+        }
+      }
+    }
+
+    if (Object.keys(autoInv).length === 0) return;
+    setInvestigationsState(prev => ({ ...autoInv, ...prev }));
+    if (autoInv.hb) setInvHb(prev => prev || autoInv.hb);
+    if (autoInv.tlc) setInvTlc(prev => prev || autoInv.tlc);
+    if (autoInv.plt) setInvPlt(prev => prev || autoInv.plt);
+    if (autoInv.urea) setInvUrea(prev => prev || autoInv.urea);
+    if (autoInv.creat) setInvCreat(prev => prev || autoInv.creat);
+    if (autoInv.egfr) setInvEgfr(prev => prev || autoInv.egfr);
+    if (autoInv.na) setInvNa(prev => prev || autoInv.na);
+    if (autoInv.k) setInvK(prev => prev || autoInv.k);
+    if (autoInv.hco3) setInvHco3(prev => prev || autoInv.hco3);
+    if (autoInv.rbs) setInvRbs(prev => prev || autoInv.rbs);
+    if (autoInv.fbs) setInvFbs(prev => prev || autoInv.fbs);
+    if (autoInv.ppbs) setInvPpbs(prev => prev || autoInv.ppbs);
+    if (autoInv.hba1c) setInvHba1c(prev => prev || autoInv.hba1c);
+    if (autoInv.ecg) setInvEcg(prev => prev || autoInv.ecg);
+    if (autoInv.tchol) setInvTchol(prev => prev || autoInv.tchol);
+    if (autoInv.tgl) setInvTgl(prev => prev || autoInv.tgl);
+    if (autoInv.ldl) setInvLdl(prev => prev || autoInv.ldl);
+  }, []);
+
+  // Surgical live-sync for lab reports & order statuses without overwriting unsaved clinical form text
+  const syncLiveLabOrders = useCallback(async () => {
+    const visitId = params.id as string;
+    if (!visitId || liveLabSyncInFlightRef.current) return;
+    liveLabSyncInFlightRef.current = true;
+    try {
+      const freshVisit = await opVisitService.getVisitById(visitId, { fresh: true });
+      if (!freshVisit) return;
+      const freshOrders = (freshVisit as any).diagnosticOrders || [];
+      setVisit((prev: any) => prev ? {
+        ...prev,
+        status: freshVisit.status,
+        currentStation: (freshVisit as any).currentStation,
+        diagnosticOrders: freshOrders,
+        bills: (freshVisit as any).bills ?? prev.bills,
+        paymentRequests: (freshVisit as any).paymentRequests ?? prev.paymentRequests,
+      } : prev);
+      applyCompletedLabAutoFill(freshOrders);
+    } catch {
+      // Background sync failure is non-fatal
+    } finally {
+      liveLabSyncInFlightRef.current = false;
+    }
+  }, [params.id, applyCompletedLabAutoFill]);
+
+  const hasPendingLabItems = useMemo(() => {
+    return ((visit as any)?.diagnosticOrders || []).some((o: any) =>
+      (o.items || []).some((it: any) => {
+        const st = String(it.status || '').toUpperCase();
+        return st !== 'COMPLETED' && st !== 'CANCELLED';
+      })
+    );
+  }, [visit]);
+
+  useEffect(() => {
+    const shouldLivePoll =
+      activeTab === 'lab_report' ||
+      activeTab === 'investigation' ||
+      hasPendingLabItems;
+
+    if (!shouldLivePoll) return;
+
+    if (activeTab === 'lab_report' || activeTab === 'investigation') {
+      syncLiveLabOrders();
+    }
+
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      syncLiveLabOrders();
+    }, 5000);
+
+    const handleResumeSync = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        syncLiveLabOrders();
+      }
+    };
+    window.addEventListener('focus', handleResumeSync);
+    document.addEventListener('visibilitychange', handleResumeSync);
+
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', handleResumeSync);
+      document.removeEventListener('visibilitychange', handleResumeSync);
+    };
+  }, [activeTab, hasPendingLabItems, syncLiveLabOrders]);
+
   const fetchCurrentUser = async () => {
     try {
       const user = authService.getCurrentUser();
@@ -362,30 +523,74 @@ function OPVisitDetailsContent() {
     try {
       await fetchCaseSheetConfig();
 
-      const visitData = await opVisitService.getVisitById(params.id as string);
+      const visitData = await opVisitService.getVisitById(params.id as string, { fresh: true });
       if (visitData) {
-        const cleanedSummary = cleanDoctorNotes(visitData.postDiagnosticSummary);
+        const cleanId = visitData.id;
+        let syncedDraft: any = null;
+        try {
+          const rawDraft = localStorage.getItem(`hms_casesheet_draft_${cleanId}`);
+          if (rawDraft) {
+            const parsedDraft = JSON.parse(rawDraft);
+            if (parsedDraft && parsedDraft.updatedAt && parsedDraft.payload) {
+              const serverUpdatedAt = visitData.updatedAt ? new Date(visitData.updatedAt).getTime() : 0;
+              // Apply local un-synced draft if it is newer than the persisted DB record
+              if (parsedDraft.updatedAt > serverUpdatedAt) {
+                syncedDraft = parsedDraft.payload;
+              } else {
+                localStorage.removeItem(`hms_casesheet_draft_${cleanId}`);
+              }
+            }
+          }
+        } catch {}
+
+        const effectiveVisitData = syncedDraft
+          ? {
+              ...visitData,
+              ...(syncedDraft.chiefComplaint !== undefined ? { chiefComplaint: syncedDraft.chiefComplaint } : {}),
+              ...(syncedDraft.diagnosis !== undefined ? { diagnosis: syncedDraft.diagnosis } : {}),
+              ...(syncedDraft.postDiagnosticSummary !== undefined ? { postDiagnosticSummary: syncedDraft.postDiagnosticSummary } : {}),
+              ...(syncedDraft.weight !== undefined ? { weight: syncedDraft.weight } : {}),
+              ...(syncedDraft.height !== undefined ? { height: syncedDraft.height } : {}),
+              ...(syncedDraft.bloodPressure !== undefined ? { bloodPressure: syncedDraft.bloodPressure } : {}),
+              ...(syncedDraft.pulseRate !== undefined ? { pulseRate: syncedDraft.pulseRate } : {}),
+              ...(syncedDraft.respiratoryRate !== undefined ? { respiratoryRate: syncedDraft.respiratoryRate } : {}),
+              ...(syncedDraft.saturation !== undefined ? { saturation: syncedDraft.saturation } : {}),
+              ...(syncedDraft.temperature !== undefined ? { temperature: syncedDraft.temperature } : {}),
+              ...(syncedDraft.notes !== undefined ? { notes: syncedDraft.notes } : {}),
+            }
+          : visitData;
+
+        const cleanedSummary = cleanDoctorNotes(effectiveVisitData.postDiagnosticSummary);
 
         // Parse structured notes if present
         let notesData: any = {};
-        if (visitData.notes) {
+        if (effectiveVisitData.notes) {
           try {
-            if (typeof visitData.notes === 'string' && visitData.notes.trim().startsWith('{')) {
-              notesData = JSON.parse(visitData.notes);
+            if (typeof effectiveVisitData.notes === 'string' && effectiveVisitData.notes.trim().startsWith('{')) {
+              notesData = JSON.parse(effectiveVisitData.notes);
             }
           } catch (e) {}
         }
 
-        const effRespRate = (visitData as any).respiratoryRate 
+        const effRespRate = (effectiveVisitData as any).respiratoryRate 
           || notesData.respiratoryRate 
           || notesData.vitals?.respiratoryRate 
           || '';
 
         setVisit({ 
-          ...visitData, 
+          ...effectiveVisitData, 
           respiratoryRate: effRespRate,
           postDiagnosticSummary: cleanedSummary 
         });
+
+        // Restore structured ICD-10 diagnoses and advised treatments saved in notes
+        hasPendingLocalDraftRef.current = Boolean(syncedDraft);
+        if (Array.isArray(notesData.icd10Diagnoses)) {
+          setIcd10Diagnoses(notesData.icd10Diagnoses);
+        }
+        if (Array.isArray(notesData.advisedTreatments)) {
+          setAdvisedTreatments(notesData.advisedTreatments);
+        }
 
         const p = visitData.patient || {};
         const hist = Array.isArray(p.medicalHistory) ? (p.medicalHistory[0] || {}) : (p.medicalHistory || {});
@@ -1188,6 +1393,8 @@ function OPVisitDetailsContent() {
       investigations: {
         ...dynamicInv,
       },
+      icd10Diagnoses: icd10Diagnoses || [],
+      advisedTreatments: advisedTreatments || [],
       reviewDate: reviewDate || null,
     });
 
@@ -1233,6 +1440,8 @@ function OPVisitDetailsContent() {
     dynamicSys,
     dynamicInv,
     reviewDate,
+    icd10Diagnoses,
+    advisedTreatments,
     medicalHistory,
     medications,
     allergies,
@@ -1265,11 +1474,20 @@ function OPVisitDetailsContent() {
         isDirtyRef.current = false;
         setAutoSaveStatus('saved');
         setLastSavedTime(new Date());
+        try {
+          localStorage.removeItem(`hms_casesheet_draft_${visit.id}`);
+        } catch {}
 
         if (!isSilent) {
           toast.success('Patient consultation saved successfully', { id: 'save-consultation' });
         }
-        setVisit((prev: any) => ({ ...prev, notes: payload.notes }));
+        setVisit((prev: any) => ({
+          ...prev,
+          notes: payload.notes,
+          diagnosis: payload.diagnosis,
+          chiefComplaint: payload.chiefComplaint,
+          postDiagnosticSummary: payload.postDiagnosticSummary,
+        }));
         return true;
       } else {
         if (!isSilent) {
@@ -1339,10 +1557,20 @@ function OPVisitDetailsContent() {
       const timer = setTimeout(() => {
         const init = buildSavePayload();
         if (init) {
-          lastSavedPayloadStrRef.current = JSON.stringify(init);
           latestPayloadRef.current = init;
           latestVisitIdRef.current = visit.id;
           initialLoadedRef.current = true;
+          if (hasPendingLocalDraftRef.current) {
+            hasPendingLocalDraftRef.current = false;
+            lastSavedPayloadStrRef.current = '__pending_sync__';
+            isDirtyRef.current = true;
+            setAutoSaveStatus('saving');
+            if (performSaveConsultationRef.current) {
+              performSaveConsultationRef.current({ silent: true, isAutoSave: true });
+            }
+          } else {
+            lastSavedPayloadStrRef.current = JSON.stringify(init);
+          }
         }
       }, 400);
       return () => clearTimeout(timer);
@@ -1370,13 +1598,21 @@ function OPVisitDetailsContent() {
     const currentStr = JSON.stringify(currentPayload);
     if (lastSavedPayloadStrRef.current && currentStr !== lastSavedPayloadStrRef.current) {
       isDirtyRef.current = true;
+      latestPayloadRef.current = currentPayload;
+      latestVisitIdRef.current = visit.id;
       setAutoSaveStatus('saving');
+      try {
+        localStorage.setItem(
+          `hms_casesheet_draft_${visit.id}`,
+          JSON.stringify({ updatedAt: Date.now(), payload: currentPayload })
+        );
+      } catch {}
 
       const timer = setTimeout(() => {
         if (isDirtyRef.current && !isSavingRef.current && performSaveConsultationRef.current) {
           performSaveConsultationRef.current({ silent: true, isAutoSave: true });
         }
-      }, 2000);
+      }, 600);
 
       return () => clearTimeout(timer);
     }

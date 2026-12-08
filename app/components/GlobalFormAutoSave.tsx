@@ -60,28 +60,42 @@ function shouldIgnoreElement(el: HTMLElement): el is HTMLInputElement | HTMLText
     return true;
 }
 
+const fieldKeyCache = new WeakMap<HTMLElement, string>();
+
 function getFieldKey(el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): string {
+    const cached = fieldKeyCache.get(el);
+    if (cached) return cached;
+
     const tag = el.tagName.toLowerCase();
     const type = tag === 'input' ? (el as HTMLInputElement).type.toLowerCase() || 'text' : tag;
+    const scopeRoot: ParentNode = el.closest('form') || document;
 
+    let key: string;
     if (el.id) {
-        return `id:${el.id}`;
-    }
-
-    if (el.name) {
+        key = `id:${el.id}`;
+    } else if (el.name) {
         if (type === 'radio') {
-            return `name:${el.name}:radio`;
+            key = `name:${el.name}:radio`;
+        } else {
+            const sameName = scopeRoot.querySelectorAll(`[name="${CSS.escape(el.name)}"]`);
+            let idx = 0;
+            for (let i = 0; i < sameName.length; i++) {
+                if (sameName[i] === el) { idx = i; break; }
+            }
+            key = `name:${el.name}:${idx}`;
         }
-        const sameName = Array.from(document.querySelectorAll(`[name="${CSS.escape(el.name)}"]`));
-        const idx = sameName.indexOf(el);
-        return `name:${el.name}:${idx >= 0 ? idx : 0}`;
+    } else {
+        const placeholder = el.getAttribute('placeholder') || '';
+        const allSameTag = scopeRoot.querySelectorAll(tag);
+        let idx = 0;
+        for (let i = 0; i < allSameTag.length; i++) {
+            if (allSameTag[i] === el) { idx = i; break; }
+        }
+        key = `pos:${tag}:${type}:${placeholder.slice(0, 24)}:${idx}`;
     }
 
-    // Fallback: label/placeholder + ordinal among matching elements in main/form
-    const placeholder = el.getAttribute('placeholder') || '';
-    const allSameTag = Array.from(document.querySelectorAll(tag));
-    const idx = allSameTag.indexOf(el);
-    return `pos:${tag}:${type}:${placeholder.slice(0, 24)}:${idx >= 0 ? idx : 0}`;
+    fieldKeyCache.set(el, key);
+    return key;
 }
 
 function setNativeValue(
@@ -201,22 +215,45 @@ export default function GlobalFormAutoSave() {
             isRestoringRef.current = true;
             let countThisPass = 0;
             try {
-                const candidates = Array.from(document.querySelectorAll('input, textarea, select')).filter((node) =>
-                    shouldIgnoreElement(node as HTMLElement)
-                ) as Array<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>;
+                const allNodes = Array.from(document.querySelectorAll('input, textarea, select'));
+                const nameCounter = new Map<string, number>();
+                const tagCounter = new Map<string, number>();
 
-                for (const el of candidates) {
-                    const key = getFieldKey(el);
+                for (const node of allNodes) {
+                    const htmlEl = node as HTMLElement;
+                    if (!shouldIgnoreElement(htmlEl)) continue;
+
+                    const tag = htmlEl.tagName.toLowerCase();
+                    const type = tag === 'input' ? ((htmlEl as HTMLInputElement).type || 'text').toLowerCase() : tag;
+
+                    let key: string;
+                    if (htmlEl.id) {
+                        key = `id:${htmlEl.id}`;
+                    } else if (htmlEl.name) {
+                        if (type === 'radio') {
+                            key = `name:${htmlEl.name}:radio`;
+                        } else {
+                            const idx = nameCounter.get(htmlEl.name) || 0;
+                            nameCounter.set(htmlEl.name, idx + 1);
+                            key = `name:${htmlEl.name}:${idx}`;
+                        }
+                    } else {
+                        const placeholder = htmlEl.getAttribute('placeholder') || '';
+                        const idx = tagCounter.get(tag) || 0;
+                        tagCounter.set(tag, idx + 1);
+                        key = `pos:${tag}:${type}:${placeholder.slice(0, 24)}:${idx}`;
+                    }
+
                     if (appliedKeys.has(key)) continue;
                     const saved = initialDraft.fields[key];
                     if (!saved) continue;
 
                     // For radio groups, only apply to the matching value option
-                    if (el.tagName === 'INPUT' && (el as HTMLInputElement).type.toLowerCase() === 'radio') {
-                        if ((el as HTMLInputElement).value !== saved.value) continue;
+                    if (htmlEl.tagName === 'INPUT' && (htmlEl as HTMLInputElement).type.toLowerCase() === 'radio') {
+                        if ((htmlEl as HTMLInputElement).value !== saved.value) continue;
                     }
 
-                    if (setNativeValue(el, saved)) {
+                    if (setNativeValue(htmlEl, saved)) {
                         countThisPass++;
                     }
                     appliedKeys.add(key);
@@ -232,10 +269,11 @@ export default function GlobalFormAutoSave() {
             }
         };
 
-        // Run restore passes for immediate mount + async-loaded forms
-        const t1 = setTimeout(tryRestore, 120);
-        const t2 = setTimeout(tryRestore, 550);
-        const t3 = setTimeout(tryRestore, 1200);
+        const hasDraftFields = Object.keys(initialDraft.fields || {}).length > 0;
+        // Run restore passes only when a draft actually exists for this route
+        const t1 = hasDraftFields ? setTimeout(tryRestore, 120) : null;
+        const t2 = hasDraftFields ? setTimeout(tryRestore, 550) : null;
+        const t3 = hasDraftFields ? setTimeout(tryRestore, 1200) : null;
 
         const flushSave = () => {
             try {
@@ -293,9 +331,9 @@ export default function GlobalFormAutoSave() {
         document.addEventListener('visibilitychange', handleVisibilityOrUnload);
 
         return () => {
-            clearTimeout(t1);
-            clearTimeout(t2);
-            clearTimeout(t3);
+            if (t1) clearTimeout(t1);
+            if (t2) clearTimeout(t2);
+            if (t3) clearTimeout(t3);
             if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
             flushSave();
             document.removeEventListener('input', handleFieldEvent, true);

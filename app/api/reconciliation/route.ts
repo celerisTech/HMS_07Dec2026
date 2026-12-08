@@ -1,12 +1,12 @@
-import { withAuth } from '@/lib/api-auth';
+import { withAuth, AuthenticatedRequest } from '@/lib/api-auth';
 import { NextRequest, NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 import { prisma } from '@/lib/prisma';
-import { getSession } from '@/lib/session';
+// session handled by withAuth
 
 async function _hms_GET(request: NextRequest) {
     try {
-        const session = await getSession();
+        const session = (request as AuthenticatedRequest).user;
         if (!session) {
             return NextResponse.json(
                 { success: false, error: 'Unauthorized' },

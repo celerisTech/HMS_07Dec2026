@@ -53,15 +53,7 @@ export function validateMagicBytes(buffer: Buffer): DetectedFileType | null {
  */
 export function getUploadsDir(): string {
     const configured = process.env.UPLOADS_DIR;
-    const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
-    const uploadsDir = configured
-        ? path.resolve(configured)
-        : isServerless
-          ? path.join('/tmp', 'uploads')
-          : path.resolve(process.cwd(), 'uploads');
-    if (isServerless && !configured) {
-        console.warn('[Upload] Serverless environment detected: writing to ephemeral /tmp/uploads. Configure cloud object storage for persistence.');
-    }
+    const uploadsDir = configured ? path.resolve(configured) : path.resolve(process.cwd(), 'uploads');
     if (!fs.existsSync(uploadsDir)) {
         fs.mkdirSync(uploadsDir, { recursive: true });
     }

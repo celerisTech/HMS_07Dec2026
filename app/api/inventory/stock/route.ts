@@ -2,7 +2,7 @@ import { withAuth } from '@/lib/api-auth';
 import { NextRequest, NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 import prisma from '@/lib/prisma';
-import { getSession } from '@/lib/session';
+import { serverCache } from '@/lib/services/server-cache.service';
 
 async function _hms_GET(request: NextRequest) {
     try {
@@ -10,8 +10,14 @@ async function _hms_GET(request: NextRequest) {
         const search = searchParams.get('search')?.trim() || '';
         const statusFilter = searchParams.get('status')?.trim() || 'all';
         const categoryFilter = searchParams.get('category')?.trim() || '';
+        const pageParam = searchParams.get('page');
+        const limitParam = searchParams.get('limit');
+        const forceFresh = searchParams.get('fresh') === 'true';
 
-        // Query all active stock items with effective batch stock
+        const cacheKey = `inventory:stock:${search}:${statusFilter}:${categoryFilter}:${pageParam || 'all'}:${limitParam || 'all'}`;
+
+        const payload = await serverCache.getOrSet(cacheKey, async () => {
+        // Query active stock items with effective batch stock
         let query = `
             SELECT 
                 bi.id,
@@ -78,12 +84,12 @@ async function _hms_GET(request: NextRequest) {
 
         query += ` ORDER BY bi.item_name ASC`;
 
-        const rawItems: any[] = (await prisma.$queryRawUnsafe(query, ...queryParams)) as any[];
-
-        // Fetch categories for filter dropdown
-        const categories: any[] = ((await prisma.$queryRawUnsafe(`
-            SELECT DISTINCT id, category_name FROM billing_categories WHERE is_active = 1 ORDER BY category_name ASC
-        `).catch(() => [])) as any[]) || [];
+        const [rawItems, categories] = await Promise.all([
+            prisma.$queryRawUnsafe(query, ...queryParams) as Promise<any[]>,
+            prisma.$queryRawUnsafe(`
+                SELECT DISTINCT id, category_name FROM billing_categories WHERE is_active = 1 ORDER BY category_name ASC
+            `).catch(() => []) as Promise<any[]>
+        ]);
 
         // Process and classify stock levels
         const now = new Date();
@@ -208,10 +214,26 @@ async function _hms_GET(request: NextRequest) {
             filteredItems = items.filter(i => i.isExpiringSoon);
         }
 
-        return NextResponse.json({
+        const totalFiltered = filteredItems.length;
+        let pagedItems = filteredItems;
+        let paginationMeta: any = undefined;
+        if (pageParam || limitParam) {
+            const page = Math.max(1, parseInt(pageParam || '1', 10) || 1);
+            const limit = Math.min(Math.max(1, parseInt(limitParam || '100', 10) || 100), 500);
+            const start = (page - 1) * limit;
+            pagedItems = filteredItems.slice(start, start + limit);
+            paginationMeta = {
+                page,
+                limit,
+                total: totalFiltered,
+                totalPages: Math.ceil(totalFiltered / limit)
+            };
+        }
+
+        return {
             success: true,
             data: {
-                items: filteredItems,
+                items: pagedItems,
                 summary: {
                     totalItems: items.length,
                     inStockCount,
@@ -222,8 +244,12 @@ async function _hms_GET(request: NextRequest) {
                     totalValuation: Math.round(totalValuation * 100) / 100
                 },
                 categories
-            }
-        });
+            },
+            ...(paginationMeta ? { pagination: paginationMeta } : {})
+        };
+        }, { freshTtlMs: 20_000, staleTtlMs: 120_000, forceFresh });
+
+        return NextResponse.json(payload);
     } catch (error: any) {
         console.error('Error in /api/inventory/stock GET:', error);
         return NextResponse.json({
@@ -351,6 +377,7 @@ async function _hms_PUT(request: NextRequest) {
             ).catch(err => console.error('Error writing stock adjustment audit log:', err));
         }
 
+        serverCache.invalidatePrefix('inventory:');
         return NextResponse.json({
             success: true,
             message: 'Stock levels updated successfully',
@@ -446,6 +473,7 @@ async function _hms_POST(request: NextRequest) {
             ).catch(() => {});
         }
 
+        serverCache.invalidatePrefix('inventory:');
         return NextResponse.json({
             success: true,
             message: 'Stock item added successfully',

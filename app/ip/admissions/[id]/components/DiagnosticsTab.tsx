@@ -1,5 +1,5 @@
 'use client';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Microscope, Plus, Clock, CheckCircle, ChevronRight, X, Scan, Brain, Activity, Droplets, Wind, Dna, Stethoscope, Maximize2, Download, Eye, Package, ArrowUpDown, FileText } from 'lucide-react';
 import { toast } from 'sonner';
 import { hmsStore } from '@/lib/services/store.service';
@@ -51,10 +51,11 @@ export default function DiagnosticsTab({
         const cachedMaster = hmsStore.get<MasterTest[]>(masterKey);
         if (cachedMaster) {
             hydrateMaster(cachedMaster);
+        } else {
+            fetchMaster();
         }
 
         fetchOrders();
-        fetchMaster();
     }, [admissionId]);
 
     const fetchOrders = async () => {
@@ -95,7 +96,7 @@ export default function DiagnosticsTab({
     };
 
     // ── Helpers ───────────────────────────────────────────────────────────────
-    const getDeptOptions = () => {
+    const DEPT_OPTIONS = useMemo(() => {
         const opts: Record<string, { options: string[] }> = {};
         categories.forEach(cat => {
             const catTests = masterTests.filter(t => t.category === cat);
@@ -110,9 +111,9 @@ export default function DiagnosticsTab({
             opts[cat] = { options: primary };
         });
         return opts;
-    };
+    }, [categories, masterTests]);
 
-    const getDetailedOpts = () => {
+    const DETAILED_OPTIONS = useMemo(() => {
         const det: Record<string, string[]> = {};
         masterTests.forEach(t => {
             const idx = t.testName.indexOf('(');
@@ -123,10 +124,7 @@ export default function DiagnosticsTab({
             }
         });
         return det;
-    };
-
-    const DEPT_OPTIONS = getDeptOptions();
-    const DETAILED_OPTIONS = getDetailedOpts();
+    }, [masterTests]);
 
     const getPrice = (cat: string, specific?: string): number => {
         if (specific && priceMap.has(specific)) return priceMap.get(specific)!;
@@ -577,119 +575,19 @@ export default function DiagnosticsTab({
                                                         {item.cost > 0 ? `₹${Number(item.cost).toLocaleString()}` : '—'}
                                                     </td>
                                                     <td className="px-3 py-2 align-middle">
-                                                        {item.result ? (
-                                                            <div className="space-y-1.5 py-0.5 max-w-md">
-                                                                {(() => {
-                                                                    try {
-                                                                        if (typeof item.result === 'string' && item.result.trim().startsWith('{')) {
-                                                                            const parsed = JSON.parse(item.result);
-                                                                            if (typeof parsed === 'object' && parsed !== null) {
-                                                                                const paramsList: any[] = Array.isArray(parsed.parameters)
-                                                                                    ? parsed.parameters
-                                                                                    : Object.entries(parsed)
-                                                                                        .filter(([k, v]) => !['findings', 'impression', 'summary', 'attachmentUrl', 'completedDate', 'scanType', 'testName', 'patientName', 'bodyPart', 'parameters'].includes(k) && !k.endsWith('_unit') && !k.endsWith('_range') && !k.endsWith('_status') && !k.endsWith('_manualStatus') && typeof v !== 'object')
-                                                                                        .map(([k, v]) => ({
-                                                                                            name: k,
-                                                                                            value: String(v),
-                                                                                            unit: parsed[`${k}_unit`] || '',
-                                                                                            range: parsed[`${k}_range`] || 'Normal Limits',
-                                                                                            status: parsed[`${k}_status`] || 'NORMAL'
-                                                                                        }));
-
-                                                                                const impression = typeof parsed.impression === 'string' ? parsed.impression.trim() : typeof parsed.summary === 'string' ? parsed.summary.trim() : '';
-                                                                                const findings = typeof parsed.findings === 'string' ? parsed.findings.trim() : typeof parsed.notes === 'string' ? parsed.notes.trim() : '';
-
-                                                                                if (paramsList.length > 0 || impression || findings) {
-                                                                                    return (
-                                                                                        <div className="space-y-1.5">
-                                                                                            {paramsList.length > 0 && (
-                                                                                                <div className="overflow-x-auto border border-emerald-200 bg-emerald-50/40 shadow-2xs">
-                                                                                                    <table className="w-full text-left text-[11px]">
-                                                                                                        <thead className="bg-emerald-100/60 text-[9px] font-bold uppercase tracking-wider text-emerald-900 border-b border-emerald-200">
-                                                                                                            <tr>
-                                                                                                                <th className="py-1 px-1.5">Parameter</th>
-                                                                                                                <th className="py-1 px-1.5">Value</th>
-                                                                                                                <th className="py-1 px-1.5">Range</th>
-                                                                                                                <th className="py-1 px-1 text-center">Status</th>
-                                                                                                            </tr>
-                                                                                                        </thead>
-                                                                                                        <tbody className="divide-y divide-emerald-100">
-                                                                                                            {paramsList.map((p: any, pIdx: number) => {
-                                                                                                                const pName = typeof p.name === 'object' ? JSON.stringify(p.name) : String(p.name || '');
-                                                                                                                const pVal = typeof p.value === 'object' ? JSON.stringify(p.value) : String(p.value || '-');
-                                                                                                                const pUnit = typeof p.unit === 'object' ? '' : (p.unit ? ` ${p.unit}` : '');
-                                                                                                                const pRange = typeof p.range === 'object' ? '-' : (p.range || '-');
-                                                                                                                const pStatus = typeof p.status === 'string' ? p.status : 'NORMAL';
-                                                                                                                const isHigh = pStatus === 'HIGH';
-                                                                                                                const isLow = pStatus === 'LOW';
-                                                                                                                const isCrit = pStatus === 'CRITICAL';
-
-                                                                                                                return (
-                                                                                                                    <tr key={pIdx} className="hover:bg-emerald-50/60">
-                                                                                                                        <td className="py-1 px-1.5 font-bold text-slate-800">{pName}</td>
-                                                                                                                        <td className={`py-1 px-1.5 font-black ${isHigh ? 'text-rose-600' : isLow ? 'text-amber-600' : isCrit ? 'text-purple-600' : 'text-slate-900'}`}>
-                                                                                                                            {pVal}{pUnit}
-                                                                                                                        </td>
-                                                                                                                        <td className="py-1 px-1.5 text-slate-600 font-mono text-[10px]">{pRange}</td>
-                                                                                                                        <td className="py-1 px-1 text-center">
-                                                                                                                            <span className={`inline-block px-1 py-0.2 text-[8px] font-black uppercase tracking-wider border ${
-                                                                                                                                isHigh ? 'bg-rose-50 text-rose-700 border-rose-300' :
-                                                                                                                                isLow ? 'bg-amber-50 text-amber-700 border-amber-300' :
-                                                                                                                                isCrit ? 'bg-purple-50 text-purple-700 border-purple-300' :
-                                                                                                                                'bg-emerald-50 text-emerald-700 border-emerald-300'
-                                                                                                                            }`}>
-                                                                                                                                {isHigh ? '▲ HIGH' : isLow ? '▼ LOW' : isCrit ? '⚠ CRIT' : '✓ NORMAL'}
-                                                                                                                            </span>
-                                                                                                                        </td>
-                                                                                                                    </tr>
-                                                                                                                );
-                                                                                                            })}
-                                                                                                        </tbody>
-                                                                                                    </table>
-                                                                                                </div>
-                                                                                            )}
-
-                                                                                            {impression && (
-                                                                                                <div className="bg-blue-50/70 p-1.5 border border-blue-200 text-[10px] text-slate-800">
-                                                                                                    <span className="font-bold text-blue-900 uppercase text-[9px] block">Impression:</span>
-                                                                                                    <p className="font-medium leading-tight">{impression}</p>
-                                                                                                </div>
-                                                                                            )}
-
-                                                                                            {findings && (
-                                                                                                <div className="bg-slate-50 p-1.5 border border-slate-200 text-[10px] text-slate-600 italic">
-                                                                                                    <span className="font-bold text-slate-700 not-italic uppercase text-[9px] mr-1">Remarks:</span>
-                                                                                                    "{findings}"
-                                                                                                </div>
-                                                                                            )}
-                                                                                        </div>
-                                                                                    );
-                                                                                }
-                                                                            }
-                                                                        }
-                                                                    } catch (e) {}
-
-                                                                    return (
-                                                                        <span className="text-xs text-slate-800 italic bg-white p-1 rounded-none border border-slate-200 block">
-                                                                            "{typeof item.result === 'object' ? JSON.stringify(item.result) : String(item.result)}"
-                                                                        </span>
-                                                                    );
-                                                                })()}
-                                                                {item.status === 'COMPLETED' && item.result && (
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={() => setViewReportModalItem(item)}
-                                                                        className="mt-1.5 px-2 py-0.5 bg-white hover:bg-slate-50 text-blue-700 border border-blue-300 rounded-none text-[10px] font-bold flex items-center gap-1 shadow-2xs cursor-pointer"
-                                                                        title="View Official A4 Diagnostic Report Sheet"
-                                                                    >
-                                                                        <FileText size={11} /> View Official Report
-                                                                    </button>
+                                                        {item.status === 'CANCELLED' ? (
+                                                            <span className="text-[11px] text-amber-800 italic">Cancelled</span>
+                                                        ) : item.status === 'IN_PROGRESS' ? (
+                                                            <span className="text-[11px] text-blue-700 italic">Processing in Lab...</span>
+                                                        ) : item.result ? (
+                                                            <div className="space-y-1 py-0.5">
+                                                                <span className="text-[11px] font-medium text-emerald-700 block">Report Ready</span>
+                                                                {item.status === 'COMPLETED' && (
+                                                                    <button type="button" onClick={() => setViewReportModalItem(item)} className="px-2 py-0.5 bg-white hover:bg-slate-50 text-blue-700 border border-blue-300 rounded-none text-[10px] font-bold inline-flex items-center gap-1 shadow-2xs cursor-pointer" title="View Official A4 Diagnostic Report Sheet"><FileText size={11} /> View Official Report</button>
                                                                 )}
                                                             </div>
                                                         ) : (
-                                                            <span className="text-[11px] text-slate-400 italic">
-                                                                {item.status === 'COMPLETED' ? 'Completed, no notes' : 'Pending in diagnostics'}
-                                                            </span>
+                                                            <span className="text-[11px] text-slate-400 italic">Pending lab entry</span>
                                                         )}
                                                     </td>
                                                     <td className="px-3 py-2 text-center whitespace-nowrap align-middle">

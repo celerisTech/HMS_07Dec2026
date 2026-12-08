@@ -1,11 +1,11 @@
-import { withAuth } from '@/lib/api-auth';
+import { withAuth, AuthenticatedRequest } from '@/lib/api-auth';
 import { NextResponse } from "next/server";
 export const dynamic = 'force-dynamic';
 import { prisma } from "@/lib/prisma";
 import { AssetStatus } from "prisma-client-custom";
 import { generatePaymentRequestNumber } from "@/lib/utils/cashier";
 import { z } from "zod";
-import { getSession } from "@/lib/session";
+import { serverCache } from "@/lib/services/server-cache.service";
 import { canAccessRoute, canAccessAssets, Privilege } from "@/lib/permissions";
 
 const assetSchema = z.object({
@@ -42,16 +42,13 @@ const assetSchema = z.object({
   amcNotes: z.string().optional().nullable(),
 });
 
-// In-memory cache for assets list (15s TTL)
-const assetsCache = new Map<string, { data: any; expiry: number }>();
-
 function invalidateAssetsCache() {
-  assetsCache.clear();
+  serverCache.invalidatePrefix("master:assets:");
 }
 
 async function _hms_GET(request: Request) {
   try {
-    const session = await getSession();
+    const session = (request as AuthenticatedRequest).user;
     if (!session) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
@@ -62,17 +59,14 @@ async function _hms_GET(request: Request) {
     }
 
     const { searchParams } = new URL(request.url);
-    const cacheKey = searchParams.toString();
-    const now = Date.now();
-    const cached = assetsCache.get(cacheKey);
-    if (cached && cached.expiry > now) {
-      return NextResponse.json(cached.data);
-    }
+    const forceFresh = searchParams.get('fresh') === 'true';
+    const cacheKey = `master:assets:${searchParams.toString()}`;
 
+    const resultPayload = await serverCache.getOrSet(cacheKey, async () => {
     const departmentId = searchParams.get('departmentId');
     const categoryId = searchParams.get('categoryId');
     const status = searchParams.get('status') as AssetStatus | null;
-    const search = searchParams.get('search');
+    const search = searchParams.get('search')?.trim();
 
     const where: any = {};
     if (departmentId) where.departmentId = departmentId;
@@ -84,9 +78,9 @@ async function _hms_GET(request: Request) {
     }
     if (search) {
       where.OR = [
-        { name: { contains: search, mode: 'insensitive' } },
-        { assetCode: { contains: search, mode: 'insensitive' } },
-        { serialNumber: { contains: search, mode: 'insensitive' } },
+        { name: { startsWith: search } },
+        { assetCode: { startsWith: search } },
+        { serialNumber: { startsWith: search } },
       ];
     }
 
@@ -94,8 +88,8 @@ async function _hms_GET(request: Request) {
     const limit = searchParams.get('limit');
 
     if (page || limit) {
-      const pageNum = parseInt(page || '1');
-      const limitNum = parseInt(limit || '10');
+      const pageNum = Math.max(1, parseInt(page || '1', 10) || 1);
+      const limitNum = Math.min(Math.max(1, parseInt(limit || '10', 10) || 10), 100);
       const skip = (pageNum - 1) * limitNum;
 
       const [assets, total] = await Promise.all([
@@ -104,16 +98,16 @@ async function _hms_GET(request: Request) {
           skip,
           take: limitNum,
           include: {
-            department: true,
-            category: true,
-            supplier: true,
+            department: { select: { id: true, name: true } },
+            category: { select: { id: true, name: true } },
+            supplier: { select: { id: true, name: true } },
           },
           orderBy: { createdAt: "desc" },
         }),
         prisma.asset.count({ where }),
       ]);
 
-      return NextResponse.json({
+      return {
         success: true,
         data: assets,
         pagination: {
@@ -122,23 +116,24 @@ async function _hms_GET(request: Request) {
           limit: limitNum,
           totalPages: Math.ceil(total / limitNum),
         }
-      });
+      };
     }
 
     const assets = await prisma.asset.findMany({
       where,
       take: 100, // Safety limit to avoid performance degradation on large DBs
       include: {
-        department: true,
-        category: true,
-        supplier: true,
+        department: { select: { id: true, name: true } },
+        category: { select: { id: true, name: true } },
+        supplier: { select: { id: true, name: true } },
       },
       orderBy: { createdAt: "desc" },
     });
 
-    assetsCache.set(cacheKey, { data: assets, expiry: now + 15000 });
+    return assets;
+    }, { freshTtlMs: 20_000, staleTtlMs: 120_000, forceFresh });
 
-    return NextResponse.json(assets);
+    return NextResponse.json(resultPayload);
   } catch (error: any) {
     console.error("Error fetching assets:", error);
     return NextResponse.json(
@@ -150,7 +145,7 @@ async function _hms_GET(request: Request) {
 
 async function _hms_POST(request: Request) {
   try {
-    const session = await getSession();
+    const session = (request as AuthenticatedRequest).user;
     if (!session || session.role !== "ADMIN") {
       return NextResponse.json({ error: "Only administrators can create assets" }, { status: 403 });
     }
@@ -200,6 +195,7 @@ async function _hms_POST(request: Request) {
       }
     });
 
+    invalidateAssetsCache();
     return NextResponse.json(asset, { status: 201 });
   } catch (error: any) {
 

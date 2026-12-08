@@ -7,6 +7,8 @@ import { calculateAge } from '@/lib/utils/date';
 import { syncPatientToBillingLedger } from '@/lib/services/billing-ledger.service';
 import { writeAudit } from '@/lib/services/audit.service';
 import { getClientIp } from '@/lib/rate-limiter';
+import { serverCache } from '@/lib/services/server-cache.service';
+import { getNextSequenceValue } from '@/lib/services/sequence.service';
 
 const bloodGroupMap: Record<string, BloodGroup> = {
     'A+': BloodGroup.A_POSITIVE,
@@ -23,12 +25,18 @@ async function _hms_GET(request: NextRequest) {
     // Dynamic import to ensure fresh runtime evaluation
     try {
         const searchParams = request.nextUrl.searchParams;
+        const forceFresh = searchParams.get('fresh') === 'true';
+        const cacheKey = `patients:list:${searchParams.toString()}`;
+
+        const payload = await serverCache.getOrSet(cacheKey, async () => {
         const search = searchParams.get('search') || '';
         const page = Math.max(1, parseInt(searchParams.get('page') || '1') || 1);
         const limit = Math.min(100, Math.max(1, parseInt(searchParams.get('limit') || '10') || 10));
-        const skip = (page - 1) * limit;
+        const cursorParam = searchParams.get('cursor') || '';
+        const skipCount = searchParams.get('skipCount') === 'true';
+        const skip = cursorParam ? 0 : (page - 1) * limit;
 
-        // Parse search query for smart filtering (Name, Phone, Address, Patient ID)
+        // Parse search query for index-friendly filtering (Name, Phone, Address, Patient ID)
         const searchParts = search ? search.split(',').map(part => part.trim()) : [];
 
         let where: any = {};
@@ -37,41 +45,46 @@ async function _hms_GET(request: NextRequest) {
             const rawQuery = searchParts[0].trim();
             const digits = rawQuery.replace(/\D/g, '');
             const alphanumeric = rawQuery.replace(/[^a-zA-Z0-9]/g, '');
+            const isNumericOnly = digits.length >= 4 && digits.length === rawQuery.replace(/[\s+-]/g, '').length;
+            const isPatientCode = /^pat/i.test(rawQuery);
 
-            const orConditions: any[] = [
-                { patientId: { contains: rawQuery } },
-                { firstName: { contains: rawQuery } },
-                { lastName: { contains: rawQuery } },
-                { phone: { contains: rawQuery } },
-                { alternatePhone: { contains: rawQuery } },
-                { email: { contains: rawQuery } },
-                { idProofNumber: { contains: rawQuery } },
-            ];
+            const orConditions: any[] = [];
 
-            if (alphanumeric && alphanumeric !== rawQuery) {
-                orConditions.push({ patientId: { contains: alphanumeric } });
-            }
-
-            if (digits && digits.length >= 1) {
-                orConditions.push({ phone: { contains: digits } });
-                orConditions.push({ alternatePhone: { contains: digits } });
-                orConditions.push({ patientId: { contains: digits } });
-                orConditions.push({ idProofNumber: { contains: digits } });
-            }
-
-            // Also check multi-word queries like "Murali Tharan"
-            const words = rawQuery.split(/\s+/).filter(Boolean);
-            if (words.length > 1) {
-                orConditions.push({
-                    AND: words.map(w => ({
-                        OR: [
-                            { firstName: { contains: w } },
-                            { lastName: { contains: w } },
-                            { patientId: { contains: w } },
-                            { phone: { contains: w } },
-                        ]
-                    }))
-                });
+            if (isPatientCode) {
+                orConditions.push({ patientId: { startsWith: rawQuery.toUpperCase() } });
+                if (alphanumeric && alphanumeric !== rawQuery) {
+                    orConditions.push({ patientId: { startsWith: alphanumeric.toUpperCase() } });
+                }
+            } else if (isNumericOnly) {
+                orConditions.push({ phone: { startsWith: digits } });
+                orConditions.push({ alternatePhone: { startsWith: digits } });
+                orConditions.push({ patientId: { startsWith: rawQuery } });
+            } else {
+                const words = rawQuery.split(/\s+/).filter(Boolean);
+                if (words.length > 1) {
+                    orConditions.push({
+                        AND: words.map(w => ({
+                            OR: [
+                                { firstName: { startsWith: w } },
+                                { lastName: { startsWith: w } },
+                                { patientId: { startsWith: w } },
+                                { phone: { startsWith: w } },
+                            ]
+                        }))
+                    });
+                } else {
+                    orConditions.push(
+                        { patientId: { startsWith: rawQuery } },
+                        { firstName: { startsWith: rawQuery } },
+                        { lastName: { startsWith: rawQuery } },
+                        { phone: { startsWith: rawQuery } },
+                        { email: { startsWith: rawQuery } }
+                    );
+                    if (digits.length >= 4) {
+                        orConditions.push({ phone: { startsWith: digits } });
+                        orConditions.push({ alternatePhone: { startsWith: digits } });
+                    }
+                }
             }
 
             where.OR = orConditions;
@@ -79,7 +92,7 @@ async function _hms_GET(request: NextRequest) {
             // Second part: Phone filter
             if (searchParts.length > 1 && searchParts[1]) {
                 const phoneQuery = searchParts[1].replace(/\D/g, '') || searchParts[1];
-                where.phone = { contains: phoneQuery };
+                where.phone = { startsWith: phoneQuery };
             }
 
             // Third part: Address filter
@@ -89,12 +102,32 @@ async function _hms_GET(request: NextRequest) {
             }
         }
 
+        // Optional keyset cursor (`<createdAtIso>|<id>`) for O(log N) deep pagination on 10M+ rows
+        let findWhere: any = where;
+        if (cursorParam && cursorParam.includes('|')) {
+            const [tsStr, cursorId] = cursorParam.split('|');
+            const cursorDate = new Date(tsStr);
+            if (!isNaN(cursorDate.getTime()) && cursorId) {
+                findWhere = {
+                    AND: [
+                        where,
+                        {
+                            OR: [
+                                { createdAt: { lt: cursorDate } },
+                                { AND: [{ createdAt: cursorDate }, { id: { lt: cursorId } }] },
+                            ],
+                        },
+                    ],
+                };
+            }
+        }
+
         const [patients, total] = await Promise.all([
             prisma.patient.findMany({
-                where,
+                where: findWhere,
                 skip,
                 take: limit,
-                orderBy: { createdAt: 'desc' },
+                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
                 select: {
                     id: true,
                     patientId: true,
@@ -114,7 +147,7 @@ async function _hms_GET(request: NextRequest) {
                     createdAt: true,
                 },
             }),
-            prisma.patient.count({ where }),
+            skipCount ? Promise.resolve(-1) : prisma.patient.count({ where }),
         ]);
 
         const formattedPatients = patients.map(p => ({
@@ -122,16 +155,25 @@ async function _hms_GET(request: NextRequest) {
             age: p.dateOfBirth ? calculateAge(p.dateOfBirth) : p.age,
         }));
 
-        return NextResponse.json({
+        const lastItem = patients[patients.length - 1];
+        const nextCursor = lastItem && patients.length === limit
+            ? `${new Date(lastItem.createdAt).toISOString()}|${lastItem.id}`
+            : null;
+
+        return {
             success: true,
             data: formattedPatients,
             pagination: {
-                total,
+                total: total >= 0 ? total : formattedPatients.length,
                 page,
                 limit,
-                totalPages: Math.ceil(total / limit),
+                totalPages: total >= 0 ? Math.ceil(total / limit) : page,
+                nextCursor,
             },
-        });
+        };
+        }, { freshTtlMs: 20_000, staleTtlMs: 180_000, forceFresh });
+
+        return NextResponse.json(payload);
     } catch (error: any) {
         console.error('Error fetching patients:', error);
 
@@ -165,17 +207,16 @@ async function _hms_POST(request: NextRequest) {
     try {
         const body = await request.json();
 
-        // Generate patient ID inside a transaction with a row-level lock
-        // This prevents race conditions when multiple staff register patients simultaneously
-        const patientId = await prisma.$transaction(async (tx) => {
-            const result = await tx.$queryRaw<[{ nextId: number }]>`
-                SELECT COALESCE(MAX(CAST(SUBSTRING(patientId, 4) AS UNSIGNED)), 0) + 1 AS nextId
+        // Generate patient ID via lock-free single-row atomic sequence (zero table scan / FOR UPDATE lock)
+        const nextId = await getNextSequenceValue('PAT', async () => {
+            const result = await prisma.$queryRaw<[{ maxId: number | bigint }]>`
+                SELECT COALESCE(MAX(CAST(SUBSTRING(patientId, 4) AS UNSIGNED)), 0) AS maxId
                 FROM patients
-                FOR UPDATE
+                WHERE patientId LIKE 'PAT%'
             `;
-            const nextId = result[0]?.nextId ?? 1;
-            return `PAT${String(nextId).padStart(6, '0')}`;
+            return Number(result[0]?.maxId ?? 0);
         });
+        const patientId = `PAT${String(nextId).padStart(6, '0')}`;
 
         let age = body.age ? parseInt(body.age) : null;
         let dateOfBirth: Date | undefined;

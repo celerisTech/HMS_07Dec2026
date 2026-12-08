@@ -2,24 +2,13 @@ import { withAuth } from '@/lib/api-auth';
 import { NextRequest, NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 import { prisma } from '@/lib/prisma';
-
-// In-memory cache for OP visit stats (15s TTL)
-const opStatsCache = new Map<string, { data: any; expiry: number }>();
-
-function invalidateOpStatsCache() {
-    opStatsCache.clear();
-}
+import { serverCache } from '@/lib/services/server-cache.service';
 
 async function _hms_GET(request: NextRequest) {
     try {
         const searchParams = request.nextUrl.searchParams;
         const dateParam = searchParams.get('date') || '';
-
-        const now = Date.now();
-        const cached = opStatsCache.get(dateParam);
-        if (cached && cached.expiry > now) {
-            return NextResponse.json(cached.data);
-        }
+        const forceFresh = searchParams.get('fresh') === 'true';
 
         // Parse the selected date
         let selectedDate: Date;
@@ -30,108 +19,107 @@ async function _hms_GET(request: NextRequest) {
             selectedDate = new Date();
         }
 
-        // Daily stats (selected date)
-        const dayStart = new Date(selectedDate);
-        dayStart.setHours(0, 0, 0, 0);
-        const dayEnd = new Date(selectedDate);
-        dayEnd.setHours(23, 59, 59, 999);
+        const dateKey = `${selectedDate.getFullYear()}-${String(selectedDate.getMonth() + 1).padStart(2, '0')}-${String(selectedDate.getDate()).padStart(2, '0')}`;
 
-        // Weekly stats (current week)
-        const weekStart = new Date(selectedDate);
-        weekStart.setDate(selectedDate.getDate() - selectedDate.getDay()); // Start of week (Sunday)
-        weekStart.setHours(0, 0, 0, 0);
-        const weekEnd = new Date(weekStart);
-        weekEnd.setDate(weekStart.getDate() + 6); // End of week (Saturday)
-        weekEnd.setHours(23, 59, 59, 999);
+        const payload = await serverCache.getOrSet(
+            `op:stats:${dateKey}`,
+            async () => {
+                // Daily stats (selected date)
+                const dayStart = new Date(selectedDate);
+                dayStart.setHours(0, 0, 0, 0);
+                const dayEnd = new Date(selectedDate);
+                dayEnd.setHours(23, 59, 59, 999);
 
-        // Monthly stats (current month)
-        const monthStart = new Date(selectedDate.getFullYear(), selectedDate.getMonth(), 1);
-        monthStart.setHours(0, 0, 0, 0);
-        const monthEnd = new Date(selectedDate.getFullYear(), selectedDate.getMonth() + 1, 0);
-        monthEnd.setHours(23, 59, 59, 999);
+                // Weekly stats (current week)
+                const weekStart = new Date(selectedDate);
+                weekStart.setDate(selectedDate.getDate() - selectedDate.getDay());
+                weekStart.setHours(0, 0, 0, 0);
+                const weekEnd = new Date(weekStart);
+                weekEnd.setDate(weekStart.getDate() + 6);
+                weekEnd.setHours(23, 59, 59, 999);
 
-        // Base filter excluding cancelled and visits still awaiting cashier payment
-        const activeFilter = {
-            status: { not: 'CANCELLED' as any },
-            NOT: {
-                currentStation: 'BILLING',
-                status: 'REGISTERED' as any,
+                // Monthly stats (current month)
+                const monthStart = new Date(selectedDate.getFullYear(), selectedDate.getMonth(), 1);
+                monthStart.setHours(0, 0, 0, 0);
+                const monthEnd = new Date(selectedDate.getFullYear(), selectedDate.getMonth() + 1, 0);
+                monthEnd.setHours(23, 59, 59, 999);
+
+                // Base filter excluding cancelled and visits still awaiting cashier payment
+                const activeFilter = {
+                    status: { not: 'CANCELLED' as any },
+                    NOT: {
+                        currentStation: 'BILLING',
+                        status: 'REGISTERED' as any,
+                    },
+                };
+
+                // Use SQL groupBy for station/status counts instead of fetching all rows into JS memory
+                const [dailyCount, weeklyCount, monthlyCount, groupedStatus] = await Promise.all([
+                    prisma.oPVisit.count({
+                        where: {
+                            visitDate: { gte: dayStart, lte: dayEnd },
+                            ...activeFilter,
+                        },
+                    }),
+                    prisma.oPVisit.count({
+                        where: {
+                            visitDate: { gte: weekStart, lte: weekEnd },
+                            ...activeFilter,
+                        },
+                    }),
+                    prisma.oPVisit.count({
+                        where: {
+                            visitDate: { gte: monthStart, lte: monthEnd },
+                            ...activeFilter,
+                        },
+                    }),
+                    prisma.oPVisit.groupBy({
+                        by: ['currentStation', 'status'],
+                        where: {
+                            visitDate: { gte: dayStart, lte: dayEnd },
+                            ...activeFilter,
+                        },
+                        _count: { id: true },
+                    }),
+                ]);
+
+                const statusBreakdown: Record<string, number> = {
+                    REGISTRATION: 0,
+                    BILLING: 0,
+                    CONSULTATION: 0,
+                    INVESTIGATION: 0,
+                    COMPLETED: 0,
+                };
+
+                groupedStatus.forEach((row) => {
+                    let station = row.currentStation || 'REGISTRATION';
+                    if (station === 'TRIAGE') station = 'REGISTRATION';
+                    if (station === 'TREATMENT') station = 'CONSULTATION';
+
+                    if (row.status === 'COMPLETED') {
+                        station = 'COMPLETED';
+                    } else if (station === 'COMPLETED' || station === 'DISCHARGE') {
+                        station = 'CONSULTATION';
+                    }
+
+                    if (statusBreakdown[station] !== undefined) {
+                        statusBreakdown[station] += row._count.id;
+                    }
+                });
+
+                return {
+                    success: true,
+                    data: {
+                        daily: dailyCount,
+                        weekly: weeklyCount,
+                        monthly: monthlyCount,
+                        statusBreakdown,
+                        date: dateKey,
+                    },
+                };
             },
-        };
-
-        // Run all 4 queries in parallel over WAN connection
-        const [dailyCount, weeklyCount, monthlyCount, visits] = await Promise.all([
-            prisma.oPVisit.count({
-                where: {
-                    visitDate: { gte: dayStart, lte: dayEnd },
-                    ...activeFilter,
-                },
-            }),
-            prisma.oPVisit.count({
-                where: {
-                    visitDate: { gte: weekStart, lte: weekEnd },
-                    ...activeFilter,
-                },
-            }),
-            prisma.oPVisit.count({
-                where: {
-                    visitDate: { gte: monthStart, lte: monthEnd },
-                    ...activeFilter,
-                },
-            }),
-            prisma.oPVisit.findMany({
-                where: {
-                    visitDate: { gte: dayStart, lte: dayEnd },
-                    ...activeFilter,
-                },
-                select: {
-                    currentStation: true,
-                    status: true,
-                },
-            }),
-        ]);
-
-        const statusBreakdown: Record<string, number> = {
-            REGISTRATION: 0,
-            BILLING: 0,
-            CONSULTATION: 0,
-            INVESTIGATION: 0,
-            COMPLETED: 0,
-        };
-
-        visits.forEach((v: any) => {
-            let station = v.currentStation || 'REGISTRATION';
-
-            // Consolidate stations
-            if (station === 'TRIAGE') station = 'REGISTRATION';
-            if (station === 'TREATMENT') station = 'CONSULTATION';
-
-            // STRICT: Only status 'COMPLETED' patients go to the final stage
-            if (v.status === 'COMPLETED') {
-                station = 'COMPLETED';
-            } else if (station === 'COMPLETED' || station === 'DISCHARGE') {
-                // If they are in COMPLETED station but status isn't COMPLETED (unlikely now), 
-                // move them back to Consultation for safety so they are visible
-                station = 'CONSULTATION';
-            }
-
-            if (statusBreakdown[station] !== undefined) {
-                statusBreakdown[station]++;
-            }
-        });
-
-        const payload = {
-            success: true,
-            data: {
-                daily: dailyCount,
-                weekly: weeklyCount,
-                monthly: monthlyCount,
-                statusBreakdown,
-                date: selectedDate.toISOString().split('T')[0],
-            },
-        };
-
-        opStatsCache.set(dateParam, { data: payload, expiry: now + 15000 });
+            { freshTtlMs: 15_000, staleTtlMs: 120_000, forceFresh }
+        );
 
         return NextResponse.json(payload);
     } catch (error: any) {

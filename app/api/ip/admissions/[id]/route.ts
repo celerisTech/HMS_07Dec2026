@@ -57,7 +57,10 @@ async function _hms_GET(request: Request, { params }: { params: { id: string } }
                         },
                         regularMedications: true,
                         opVisits: {
-                            orderBy: { visitDate: 'desc' },
+                            orderBy: [
+                                { visitDate: 'desc' },
+                                { createdAt: 'desc' },
+                            ],
                             take: 5,
                             include: {
                                 prescriptions: {
@@ -68,7 +71,17 @@ async function _hms_GET(request: Request, { params }: { params: { id: string } }
                         }
                     }
                 },
-                doctor: true,
+                doctor: {
+                    select: {
+                        id: true,
+                        employeeCode: true,
+                        firstName: true,
+                        lastName: true,
+                        specialization: true,
+                        qualification: true,
+                        consultationFee: true,
+                    }
+                },
                 observations: {
                     orderBy: { observationDate: 'desc' },
                     take: 200

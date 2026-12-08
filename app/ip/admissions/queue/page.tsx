@@ -53,9 +53,19 @@ export default function DoctorAdmissionOrdersQueuePage() {
 
   useEffect(() => {
     fetchOrders();
-    // Auto-refresh every 20 seconds
-    const interval = setInterval(fetchOrders, 20000);
-    return () => clearInterval(interval);
+    // Auto-refresh every 20 seconds when tab is visible
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      fetchOrders();
+    }, 20000);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') fetchOrders();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [fetchOrders]);
 
   // Statistics counts

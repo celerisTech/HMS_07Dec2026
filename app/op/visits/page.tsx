@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useMemo, Suspense } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { format } from 'date-fns';
@@ -11,18 +12,18 @@ import {
 } from 'lucide-react';
 import { formatDate } from '@/lib/utils/format';
 import { toast } from 'sonner';
-import TokenSlip from '@/app/components/op/TokenSlip';
-import OPBillReceiptModal from '@/app/components/op/OPBillReceiptModal';
-import NurseTriageModal from '@/app/components/op/NurseTriageModal';
+const TokenSlip = dynamic(() => import('@/app/components/op/TokenSlip'), { ssr: false });
+const OPBillReceiptModal = dynamic(() => import('@/app/components/op/OPBillReceiptModal'), { ssr: false });
+const NurseTriageModal = dynamic(() => import('@/app/components/op/NurseTriageModal'), { ssr: false });
 import { HeartPulse } from 'lucide-react';
-import OPCaseSheetPrintModal from '@/app/components/op/OPCaseSheetPrintModal';
-import { OPCaseSheetData } from '@/lib/reports/op-case-sheet-generator';
-import OverallBillModal from '@/app/components/op/OverallBillModal';
-import InvestigationBillingScreen from '@/app/components/billing/InvestigationBillingScreen';
+const OPCaseSheetPrintModal = dynamic(() => import('@/app/components/op/OPCaseSheetPrintModal'), { ssr: false });
+import type { OPCaseSheetData } from '@/lib/reports/op-case-sheet-generator';
+const OverallBillModal = dynamic(() => import('@/app/components/op/OverallBillModal'), { ssr: false });
+const InvestigationBillingScreen = dynamic(() => import('@/app/components/billing/InvestigationBillingScreen'), { ssr: false });
 import { computeOverallBill } from '@/lib/utils/overall-bill';
 import StandardHeader from '@/app/components/StandardHeader';
 import ConfirmDialog from '@/app/components/ConfirmDialog';
-import PatientQuickView from '@/app/components/patient-hub/PatientQuickView';
+const PatientQuickView = dynamic(() => import('@/app/components/patient-hub/PatientQuickView'), { ssr: false });
 import { opVisitService } from '@/lib/services/op-visit.service';
 import { hmsStore } from '@/lib/services/store.service';
 import { authService } from '@/lib/services/auth.service';
@@ -183,7 +184,7 @@ function OPVisitsPageContent() {
   };
 
   // Table pagination
-  const [pageSize, setPageSize] = useState<number>(100);
+  const [pageSize, setPageSize] = useState<number>(25);
   const [currentPage, setCurrentPage] = useState<number>(1);
 
   // Visit edit, print, and overall bill states
@@ -345,31 +346,46 @@ function OPVisitsPageContent() {
     }
   }, [highlightId, visits]);
 
+  const [debouncedSearch, setDebouncedSearch] = useState<string>(filters.search || '');
+
   useEffect(() => {
-    const cacheKey = `opVisits_${JSON.stringify({ ...filters, dateFilterMode, pageSize, currentPage })}`;
+    const timer = setTimeout(() => {
+      setDebouncedSearch(filters.search);
+    }, filters.search === '' ? 0 : 300);
+    return () => clearTimeout(timer);
+  }, [filters.search]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const effectiveFilters = { ...filters, search: debouncedSearch };
+    const cacheKey = `opVisits_${JSON.stringify({ ...effectiveFilters, dateFilterMode, pageSize, currentPage })}`;
     const cachedVisits = hmsStore.get<any[]>(cacheKey);
     if (cachedVisits) {
       setVisits(cachedVisits);
       setLoading(false);
     }
-    fetchVisits();
-  }, [filters, dateFilterMode, pageSize, currentPage]);
+    fetchVisits(debouncedSearch, controller.signal, false);
+    return () => controller.abort();
+  }, [filters.date, filters.startDate, filters.endDate, filters.doctorId, filters.status, filters.station, debouncedSearch, dateFilterMode, pageSize, currentPage]);
 
-  const fetchVisits = async () => {
-    const cacheKey = `opVisits_${JSON.stringify({ ...filters, dateFilterMode, pageSize, currentPage })}`;
-    const hasCache = !!hmsStore.get(cacheKey);
+  const fetchVisits = async (searchQuery = filters.search, signal?: AbortSignal, forceFresh = false) => {
+    const effectiveFilters = { ...filters, search: searchQuery };
+    const cacheKey = `opVisits_${JSON.stringify({ ...effectiveFilters, dateFilterMode, pageSize, currentPage })}`;
+    const hasCache = !forceFresh && !!hmsStore.get(cacheKey);
 
     if (!hasCache) setLoading(true);
 
     try {
       const params: any = {
-        search: filters.search?.trim() || undefined,
+        search: searchQuery?.trim() || undefined,
         status: filters.status || undefined,
         station: filters.station || undefined,
         doctorId: filters.doctorId || undefined,
         includeUnpaid: filters.station === 'BILLING',
         limit: pageSize,
         page: currentPage,
+        fresh: forceFresh || undefined,
+        signal,
       };
 
       if (dateFilterMode === 'RANGE') {
@@ -381,6 +397,8 @@ function OPVisitsPageContent() {
 
       const result = await opVisitService.getVisits(params);
 
+      if (result.cancelled) return;
+
       if (result.success) {
         setVisits(result.data || []);
         hmsStore.set(cacheKey, result.data || [], 10000);
@@ -388,10 +406,13 @@ function OPVisitsPageContent() {
         toast.error('Failed to fetch visits');
       }
     } catch (error: any) {
+      if (signal?.aborted) return;
       console.error('Error fetching visits:', error);
       toast.error('Failed to fetch visits');
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+      }
     }
   };
 
@@ -897,7 +918,10 @@ function OPVisitsPageContent() {
               Show Not Paid
             </button>
             <button
-              onClick={() => fetchVisits()}
+              onClick={() => {
+                hmsStore.clearStartsWith('opVisits_');
+                fetchVisits(debouncedSearch, undefined, true);
+              }}
               className="px-4 py-1.5 bg-[#16a34a] hover:bg-[#15803d] text-white text-xs font-semibold rounded shadow-xs transition-colors cursor-pointer"
             >
               Refresh

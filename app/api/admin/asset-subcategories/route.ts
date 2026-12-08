@@ -1,9 +1,9 @@
 import { withAuth } from '@/lib/api-auth';
 export const dynamic = 'force-dynamic';
 import { NextResponse } from "next/server";
-import { PrismaClient } from "prisma-client-custom";
+import prisma from "@/lib/prisma";
 
-const prisma = new PrismaClient();
+// Using shared prisma singleton from @/lib/prisma
 
 async function _hms_GET(request: Request) {
   try {

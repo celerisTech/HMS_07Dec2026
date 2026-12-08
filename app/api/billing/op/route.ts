@@ -5,6 +5,7 @@ export const dynamic = 'force-dynamic';
 import { prisma } from '@/lib/prisma';
 import { opBillSchema } from '@/lib/validations/billing';
 import { BillType, PaymentMode } from 'prisma-client-custom';
+import { getNextSequenceValue } from '@/lib/services/sequence.service';
 
 // Generate unique bill number: OPB-YYYYMMDD-XXXX
 async function generateBillNumber(): Promise<string> {
@@ -12,21 +13,15 @@ async function generateBillNumber(): Promise<string> {
   const dateStr = today.toISOString().split('T')[0].replace(/-/g, '');
   const prefix = `OPB-${dateStr}-`;
 
-  // Find the last bill number for today using raw SQL to avoid enum issues
-  const lastBillResult = await prisma.$queryRaw<any[]>`
-    SELECT billNumber FROM bills 
-    WHERE billNumber LIKE ${prefix + '%'}
-    ORDER BY billNumber DESC
-    LIMIT 1
-  `;
-
-  const lastBill = lastBillResult && lastBillResult.length > 0 ? lastBillResult[0] : null;
-
-  let sequence = 1;
-  if (lastBill) {
-    const lastSequence = parseInt(lastBill.billNumber.split('-')[2] || '0');
-    sequence = lastSequence + 1;
-  }
+  const sequence = await getNextSequenceValue(`OPB-${dateStr}`, async () => {
+    const lastBill = await prisma.bill.findFirst({
+      where: { billNumber: { startsWith: prefix } },
+      orderBy: { billNumber: 'desc' },
+      select: { billNumber: true },
+    });
+    const lastSequence = lastBill ? parseInt(lastBill.billNumber.split('-')[2] || '0', 10) : 0;
+    return !isNaN(lastSequence) ? lastSequence : 0;
+  });
 
   const sequenceStr = sequence.toString().padStart(4, '0');
   return `${prefix}${sequenceStr}`;
@@ -37,13 +32,12 @@ async function _hms_POST(request: NextRequest) {
     const body = await request.json();
     const validatedData = opBillSchema.parse(body);
 
-    // Verify visit exists
-    // Type assertion needed until Prisma client is regenerated
+    // Verify visit exists with lean projections (excludes Employee.photoUrl LongText)
     const visit = await prisma.oPVisit.findUnique({
       where: { id: validatedData.visitId },
-      include: {
-        patient: true,
-        doctor: true,
+      select: {
+        id: true,
+        patientId: true,
       },
     });
 
@@ -104,125 +98,81 @@ async function _hms_POST(request: NextRequest) {
     // Generate bill number
     const billNumber = await generateBillNumber();
 
-    // Create bill with items in a transaction
-    // Use raw SQL since Prisma client doesn't recognize new fields yet
+    // Create bill and items in a single parameterized Prisma transaction (zero SQL injection & batch createMany)
     const bill = await prisma.$transaction(async (tx) => {
-      // Generate UUID for bill
-      const billId = crypto.randomUUID();
-      const billDate = new Date();
-      const discountPercentValue = validatedData.discountPercent || null;
-
-      // Ensure paymentMode is a valid enum value or null
-      let paymentModeValue: string | null = null;
-      if (validatedData.paymentMode) {
-        // Validate that paymentMode matches enum values (already validated by Zod)
-        paymentModeValue = String(validatedData.paymentMode);
-      }
-
-      // Insert bill using raw SQL with proper enum handling
+      const paymentModeValue = validatedData.paymentMode ? (validatedData.paymentMode as PaymentMode) : null;
       const paymentStatusValue = paymentModeValue ? 'paid' : 'pending';
 
-      // Use $executeRawUnsafe with proper SQL formatting for enum
-      // MySQL enum values are stored as strings, so we quote them
-      const paymentModeSQL = paymentModeValue ? `'${paymentModeValue.replace(/'/g, "''")}'` : 'NULL';
-      const discountPercentSQL = discountPercentValue !== null ? discountPercentValue.toString() : 'NULL';
-      const billDateStr = billDate.toISOString().slice(0, 19).replace('T', ' ');
+      const newBill = await tx.bill.create({
+        data: {
+          billNumber,
+          billType: BillType.OP,
+          patientId: visit.patientId,
+          opVisitId: validatedData.visitId,
+          prescriptionId: body.prescriptionId || null,
+          billDate: new Date(),
+          subtotal,
+          discountAmount,
+          discountPercent: validatedData.discountPercent || null,
+          cgstPercent,
+          cgstAmount,
+          sgstPercent,
+          sgstAmount,
+          gstAmount,
+          totalAmount,
+          netAmount,
+          paymentStatus: paymentStatusValue,
+          paymentMode: paymentModeValue,
+        },
+        include: {
+          items: true,
+          patient: {
+            select: {
+              id: true,
+              patientId: true,
+              firstName: true,
+              lastName: true,
+              phone: true,
+            },
+          },
+          opVisit: {
+            include: {
+              doctor: {
+                select: {
+                  id: true,
+                  firstName: true,
+                  lastName: true,
+                  specialization: true,
+                },
+              },
+            },
+          },
+        },
+      });
 
-      const prescriptionIdSQL = body.prescriptionId ? `'${body.prescriptionId}'` : 'NULL';
-
-      await tx.$executeRawUnsafe(`
-        INSERT INTO bills (
-          id, billNumber, billType, patientId, opVisitId, prescriptionId, billDate,
-          subtotal, discountAmount, discountPercent, cgstPercent, cgstAmount,
-          sgstPercent, sgstAmount, gstAmount, totalAmount, netAmount,
-          paymentStatus, paymentMode, createdAt, updatedAt
-        ) VALUES (
-          '${billId}', '${billNumber}', 'OP', '${visit.patientId}', '${validatedData.visitId}', ${prescriptionIdSQL}, '${billDateStr}',
-          ${subtotal}, ${discountAmount}, ${discountPercentSQL}, ${cgstPercent}, ${cgstAmount},
-          ${sgstPercent}, ${sgstAmount}, ${gstAmount}, ${totalAmount}, ${netAmount},
-          '${paymentStatusValue}', ${paymentModeSQL}, '${billDateStr}', '${billDateStr}'
-        )
-      `);
-
-      // Create bill items
-      for (const item of validatedData.items) {
-        const itemId = crypto.randomUUID();
-        await tx.$executeRaw`
-          INSERT INTO bill_items (id, billId, description, quantity, unitPrice, amount, createdAt)
-          VALUES (${itemId}, ${billId}, ${item.description}, ${item.quantity}, ${item.unitPrice}, ${item.amount}, ${billDate})
-        `;
+      if (validatedData.items.length > 0) {
+        await tx.billItem.createMany({
+          data: validatedData.items.map((item) => ({
+            billId: newBill.id,
+            description: item.description,
+            quantity: item.quantity,
+            unitPrice: item.unitPrice,
+            amount: item.amount,
+          })),
+        });
       }
 
-      // Return bill object structure
+      const createdItems = await tx.billItem.findMany({
+        where: { billId: newBill.id },
+      });
+
       return {
-        id: billId,
-        billNumber,
-        billType: BillType.OP,
-        patientId: visit.patientId,
-        opVisitId: validatedData.visitId,
-        billDate,
-        subtotal,
-        discountAmount,
-        discountPercent: discountPercentValue,
-        cgstPercent,
-        cgstAmount,
-        sgstPercent,
-        sgstAmount,
-        gstAmount,
-        totalAmount,
-        netAmount,
-        paymentStatus: validatedData.paymentMode ? 'paid' : 'pending',
-        paymentMode: paymentModeValue,
-        createdAt: billDate,
-        updatedAt: billDate,
+        ...newBill,
+        items: createdItems,
       };
     });
 
-    // Fetch complete bill with items using raw SQL
-    const billData = await prisma.$queryRaw<any[]>`
-      SELECT * FROM bills WHERE id = ${bill.id}
-    `;
-
-    const billRecord = billData[0];
-
-    // Fetch items
-    const items = await prisma.$queryRaw<any[]>`
-      SELECT * FROM bill_items WHERE billId = ${bill.id}
-    `;
-
-    // Fetch patient and visit details separately
-    const patient = await prisma.patient.findUnique({
-      where: { id: bill.patientId },
-      select: {
-        id: true,
-        patientId: true,
-        firstName: true,
-        lastName: true,
-        phone: true,
-      },
-    });
-
-    // Type assertion needed for opVisit
-    const opVisitData = await prisma.oPVisit.findUnique({
-      where: { id: bill.opVisitId },
-      include: {
-        doctor: {
-          select: {
-            id: true,
-            firstName: true,
-            lastName: true,
-            specialization: true,
-          },
-        },
-      },
-    });
-
-    const completeBill = {
-      ...billRecord,
-      items: items,
-      patient: patient,
-      opVisit: opVisitData,
-    };
+    const completeBill = bill;
 
     return NextResponse.json({
       success: true,

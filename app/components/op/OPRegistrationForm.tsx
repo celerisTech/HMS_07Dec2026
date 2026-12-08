@@ -21,6 +21,7 @@ import OPPatientMedicalRecordSection, {
 } from './OPPatientMedicalRecordSection';
 import { createOPVisitSchema, type CreateOPVisitInput } from '@/lib/validations/op-visit';
 import { authService } from '@/lib/services/auth.service';
+import { hmsStore } from '@/lib/services/store.service';
 import { hasModulePermission } from '@/lib/permissions';
 
 interface Patient {
@@ -763,6 +764,7 @@ export default function OPRegistrationForm() {
             }
 
             const visitData = result.data;
+            hmsStore.clearStartsWith('opVisits_');
             const paymentRequest = visitData.paymentRequest;
 
             if (instantPay && paymentRequest && paymentRequest.id) {
@@ -786,6 +788,7 @@ export default function OPRegistrationForm() {
 
                 const confirmResult = await confirmRes.json();
                 if (confirmResult.success) {
+                    hmsStore.clearStartsWith('opVisits_');
                     if (toastId) toast.success(`Payment of ₹${effectiveReceived.toFixed(2)} confirmed! Token #${visitData.tokenNumber} ready.`, { id: toastId });
                     const regFeeForBill = Number(paymentRequest.registrationFee ?? pendingRegFee ?? 0);
                     const consultFeeForBill = Math.max(0, effectiveReceived - regFeeForBill);
@@ -921,6 +924,7 @@ export default function OPRegistrationForm() {
             const result = await response.json();
 
             if (result.success) {
+                hmsStore.clearStartsWith('opVisits_');
                 const paymentRequest = result.data.paymentRequest;
                 if (paymentRequest) {
                     setPendingRequest({

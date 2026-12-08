@@ -688,9 +688,19 @@ function DiagnosticsDashboardContent() {
         const hasCached = !!hmsStore.get('diagnostics_orders');
         fetchMasterTests();
         fetchOrders(!hasCached);
-        // Poll for updates every 30 seconds silently in the background
-        const interval = setInterval(() => fetchOrders(false), 30000);
-        return () => clearInterval(interval);
+        // Poll for updates every 30 seconds silently when tab is visible
+        const interval = setInterval(() => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+            fetchOrders(false);
+        }, 30000);
+        const handleVisibility = () => {
+            if (document.visibilityState === 'visible') fetchOrders(false);
+        };
+        document.addEventListener('visibilitychange', handleVisibility);
+        return () => {
+            clearInterval(interval);
+            document.removeEventListener('visibilitychange', handleVisibility);
+        };
     }, []);
 
     // Derive Dynamic Categories

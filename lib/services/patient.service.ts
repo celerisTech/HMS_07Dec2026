@@ -77,6 +77,7 @@ interface ApiResponse<T> {
 
 interface PaginatedResponse<T> {
     success: boolean;
+    cancelled?: boolean;
     data: T[];
     pagination: {
         total: number;
@@ -98,6 +99,7 @@ export const patientService = {
         search?: string;
         page?: number;
         limit?: number;
+        signal?: AbortSignal;
     }): Promise<PaginatedResponse<Patient>> {
         try {
             // Build query string manually
@@ -107,11 +109,22 @@ export const patientService = {
                 limit: String(params.limit || 10),
             });
 
-            const response = await apiClient.get<PaginatedResponse<Patient>>(`/patients?${queryParams.toString()}`);
+            const response = await apiClient.get<PaginatedResponse<Patient>>(
+                `/patients?${queryParams.toString()}`,
+                params.signal ? { signal: params.signal } : undefined
+            );
 
             // apiClient.get returns the parsed JSON directly, which is the full response
             return response;
         } catch (error: any) {
+            if (error?.name === 'AbortError' || params.signal?.aborted) {
+                return {
+                    success: false,
+                    cancelled: true,
+                    data: [],
+                    pagination: { total: 0, page: 1, limit: 10, totalPages: 0 },
+                };
+            }
             console.error('Failed to fetch patients:', error);
 
             // Return safe fallback

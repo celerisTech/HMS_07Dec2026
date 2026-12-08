@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { quickPatientSchema } from '@/lib/validations/quick-patient';
 import { syncPatientToBillingLedger } from '@/lib/services/billing-ledger.service';
+import { getNextSequenceValue } from '@/lib/services/sequence.service';
 
 async function _hms_POST(request: NextRequest) {
     // Helper to capitalize the first letter of each word
@@ -31,19 +32,15 @@ async function _hms_POST(request: NextRequest) {
 
         const data = validationResult.data;
 
-        // Generate patient ID
-        const lastPatient = await prisma.patient.findFirst({
-            orderBy: { createdAt: 'desc' },
-            select: { patientId: true },
+        // Generate patient ID via lock-free atomic sequence
+        const nextId = await getNextSequenceValue('PAT', async () => {
+            const result = await prisma.$queryRaw<[{ maxId: number | bigint }]>`
+                SELECT COALESCE(MAX(CAST(SUBSTRING(patientId, 4) AS UNSIGNED)), 0) AS maxId
+                FROM patients
+                WHERE patientId LIKE 'PAT%'
+            `;
+            return Number(result[0]?.maxId ?? 0);
         });
-
-        let nextId = 1;
-        if (lastPatient?.patientId) {
-            const lastIdNumber = parseInt(lastPatient.patientId.replace('PAT', ''), 10);
-            if (!isNaN(lastIdNumber)) {
-                nextId = lastIdNumber + 1;
-            }
-        }
         const patientId = `PAT${String(nextId).padStart(6, '0')}`;
 
         // Calculate approximate date of birth from age
@@ -93,15 +90,9 @@ async function _hms_POST(request: NextRequest) {
         // If there's a registration fee, create a payment request for the cashier
         if (data.registrationFee && parseFloat(String(data.registrationFee)) > 0) {
             const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-            const count = await prisma.cashierPaymentRequest.count({
-                where: {
-                    createdAt: {
-                        gte: new Date(new Date().setHours(0, 0, 0, 0)),
-                    }
-                }
-            });
+            const seq = await getNextSequenceValue(`REQ-${dateStr}`);
             const randomStr = Math.random().toString(36).substring(2, 6).toUpperCase();
-            const requestNumber = `REQ-${dateStr}-${(count + 1).toString().padStart(3, '0')}-${randomStr}`;
+            const requestNumber = `REQ-${dateStr}-${String(seq).padStart(3, '0')}-${randomStr}`;
 
             await prisma.cashierPaymentRequest.create({
                 data: {

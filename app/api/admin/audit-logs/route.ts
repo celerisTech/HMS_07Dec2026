@@ -35,6 +35,7 @@ export const GET = withAuth(
             const entity = searchParams.get('entity') || undefined;
             const action = searchParams.get('action') || undefined;
             const userId = searchParams.get('userId') || undefined;
+            const skipCount = searchParams.get('skipCount') === 'true';
 
             // Safe query on audit_logs table
             try {
@@ -56,24 +57,26 @@ export const GET = withAuth(
 
                 const whereSql = whereConditions.length > 0 ? `WHERE ${whereConditions.join(' AND ')}` : '';
 
-                // Get total count
-                const countResult: any = await prisma.$queryRawUnsafe(
-                    `SELECT COUNT(*) as total FROM audit_logs ${whereSql}`,
-                    ...params
-                );
-                const total = Number(countResult[0]?.total || 0);
-
-                // Fetch paginated records
-                const rows: any = await prisma.$queryRawUnsafe(
-                    `SELECT id, userId, username, role, action, entity, entityId, before, after, ip, createdAt 
-                     FROM audit_logs 
-                     ${whereSql} 
-                     ORDER BY createdAt DESC 
-                     LIMIT ? OFFSET ?`,
-                    ...params,
-                    limit,
-                    offset
-                );
+                // Run count and paginated rows in parallel (and allow skipping expensive COUNT(*) on 10M+ tables)
+                const [countResult, rows]: [any, any] = await Promise.all([
+                    skipCount
+                        ? Promise.resolve([{ total: -1 }])
+                        : prisma.$queryRawUnsafe(
+                            `SELECT COUNT(*) as total FROM audit_logs ${whereSql}`,
+                            ...params
+                        ),
+                    prisma.$queryRawUnsafe(
+                        `SELECT id, userId, username, role, action, entity, entityId, \`before\`, \`after\`, ip, createdAt 
+                         FROM audit_logs 
+                         ${whereSql} 
+                         ORDER BY createdAt DESC 
+                         LIMIT ? OFFSET ?`,
+                        ...params,
+                        limit,
+                        offset
+                    )
+                ]);
+                const total = Number(countResult[0]?.total ?? 0);
 
                 return NextResponse.json({
                     success: true,
@@ -82,7 +85,7 @@ export const GET = withAuth(
                         page,
                         limit,
                         total,
-                        totalPages: Math.ceil(total / limit),
+                        totalPages: total >= 0 ? Math.ceil(total / limit) : null,
                     },
                 });
             } catch (dbErr: any) {

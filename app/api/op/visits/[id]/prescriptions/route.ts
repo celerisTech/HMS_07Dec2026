@@ -3,6 +3,7 @@ import { withAuth } from '@/lib/api-auth';
 import { NextRequest, NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { opPrescriptionSchema } from '@/lib/validations/prescription';
+import { invalidateCacheForApiPath } from '@/lib/services/server-cache.service';
 
 async function _hms_GET(
   request: NextRequest,
@@ -195,6 +196,8 @@ async function _hms_POST(
       WHERE prescriptionId = ${prescriptionId}
       ORDER BY createdAt ASC
     `;
+
+    invalidateCacheForApiPath(`/api/op/visits/${id}/prescriptions`);
 
     return NextResponse.json({
       success: true,

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, Pill, X, Stethoscope, CheckCircle2 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -119,19 +120,19 @@ export default function StopMedicationModal({
     'Ineffective / adverse reaction'
   ];
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 sm:p-6 animate-in fade-in duration-150">
-      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-2xl sm:max-w-3xl w-full p-6 space-y-4">
+  const modalContent = (
+    <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-6 overflow-y-auto animate-in fade-in duration-150">
+      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-2xl sm:max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden my-auto">
         {/* Modal Header */}
-        <div className="flex items-center justify-between pb-3.5 border-b border-slate-200">
-          <div className="flex items-center gap-3">
-            <div className={`p-2.5 rounded-xl transition-colors ${isDocStop ? 'bg-blue-100 text-blue-700' : 'bg-rose-100 text-rose-700'}`}>
+        <div className="shrink-0 flex items-start sm:items-center justify-between gap-3 px-6 py-4 border-b border-slate-200 bg-white">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className={`p-2.5 rounded-xl transition-colors shrink-0 ${isDocStop ? 'bg-blue-100 text-blue-700' : 'bg-rose-100 text-rose-700'}`}>
               {isDocStop ? <Stethoscope size={22} /> : <AlertTriangle size={22} />}
             </div>
-            <div>
-              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+            <div className="min-w-0">
+              <h3 className="text-base font-bold text-slate-900 flex flex-wrap items-center gap-2">
                 <span>{isDocStop ? 'Stop Medication — Doctor Clinical Order' : 'Stop Medication — Adverse Drug Reaction'}</span>
-                <span className={`text-[10px] uppercase font-bold px-2 py-0.5 rounded-full border ${
+                <span className={`text-[10px] uppercase font-bold px-2 py-0.5 rounded-full border shrink-0 ${
                   isDocStop ? 'bg-blue-50 text-blue-700 border-blue-200' : 'bg-rose-50 text-rose-700 border-rose-200'
                 }`}>
                   {isDocStop ? 'Case 1: Routine / Clinical Stop' : 'Case 2: Adverse Reaction'}
@@ -147,25 +148,27 @@ export default function StopMedicationModal({
           <button
             type="button"
             onClick={onClose}
-            className="text-slate-400 hover:text-slate-700 bg-slate-100 hover:bg-slate-200 p-2 rounded-xl transition cursor-pointer"
+            className="text-slate-400 hover:text-slate-700 bg-slate-100 hover:bg-slate-200 p-2 rounded-xl transition cursor-pointer shrink-0"
             title="Close"
           >
             <X size={18} />
           </button>
         </div>
 
+        {/* Scrollable Modal Body */}
+        <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
         {/* Medication Info Card */}
-        <div className={`px-4 py-2.5 rounded-xl text-xs flex items-center justify-between border transition-colors ${
+        <div className={`px-4 py-2.5 rounded-xl text-xs flex flex-wrap items-center justify-between gap-2 border transition-colors ${
           isDocStop ? 'bg-blue-50/70 border-blue-200' : 'bg-rose-50/80 border-rose-200'
         }`}>
-          <div className="flex items-center gap-3">
-            <span className="text-slate-500 font-medium">Medication to Discontinue:</span>
-            <div className={`flex items-center gap-2 font-bold text-sm ${isDocStop ? 'text-blue-950' : 'text-rose-950'}`}>
-              <Pill size={16} className={isDocStop ? 'text-blue-600' : 'text-rose-600'} />
-              <span>{modalState.medName}</span>
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3 min-w-0">
+            <span className="text-slate-500 font-medium shrink-0">Medication to Discontinue:</span>
+            <div className={`flex items-center gap-2 font-bold text-sm min-w-0 ${isDocStop ? 'text-blue-950' : 'text-rose-950'}`}>
+              <Pill size={16} className={`shrink-0 ${isDocStop ? 'text-blue-600' : 'text-rose-600'}`} />
+              <span className="break-words">{modalState.medName}</span>
             </div>
           </div>
-          <span className="text-[10.5px] font-mono px-2.5 py-0.5 rounded-full bg-white border border-slate-200 text-slate-600 shadow-2xs font-semibold">
+          <span className="text-[10.5px] font-mono px-2.5 py-0.5 rounded-full bg-white border border-slate-200 text-slate-600 shadow-2xs font-semibold shrink-0">
             Inpatient Active Order
           </span>
         </div>
@@ -330,9 +333,10 @@ export default function StopMedicationModal({
             }`}
           />
         </div>
+        </div>
 
         {/* Footer Actions */}
-        <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-200">
+        <div className="shrink-0 flex items-center justify-end gap-2.5 px-6 py-3.5 border-t border-slate-200 bg-slate-50/70">
           <button
             type="button"
             onClick={onClose}
@@ -375,4 +379,6 @@ export default function StopMedicationModal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 }

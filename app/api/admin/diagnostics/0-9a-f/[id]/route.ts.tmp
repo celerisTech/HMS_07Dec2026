@@ -1,0 +1,37 @@
+import { NextRequest, NextResponse } from 'next/server';
+import prisma from '@/lib/prisma';
+
+export async function PATCH(request: NextRequest, { params }: { params: { id: string } }) {
+  try {
+    const body = await request.json();
+    const { testName, category, price } = body;
+
+    const data: any = {};
+    if (testName) data.testName = testName;
+    if (category) data.category = category;
+    if (price !== undefined) data.price = parseFloat(price.toString());
+
+    const test = await (prisma as any).diagnosticTest.update({
+      where: { id: params.id },
+      data,
+    });
+
+    return NextResponse.json({ success: true, data: test });
+  } catch (error: any) {
+    console.error('Error updating diagnostic test:', error);
+    return NextResponse.json({ success: false, error: 'Failed to update diagnostic test' }, { status: 500 });
+  }
+}
+
+export async function DELETE(request: NextRequest, { params }: { params: { id: string } }) {
+  try {
+    await (prisma as any).diagnosticTest.delete({
+      where: { id: params.id },
+    });
+
+    return NextResponse.json({ success: true, message: 'Test deleted successfully' });
+  } catch (error: any) {
+    console.error('Error deleting diagnostic test:', error);
+    return NextResponse.json({ success: false, error: 'Failed to delete diagnostic test' }, { status: 500 });
+  }
+}

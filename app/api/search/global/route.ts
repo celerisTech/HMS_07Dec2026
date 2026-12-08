@@ -21,16 +21,41 @@ async function _hms_GET(request: NextRequest) {
         const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
         const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
 
-        // Search patients by ID, first name, last name, or phone (limit 8)
+        // Route search to index-friendly prefix lookups (avoids 10M-row leading-wildcard scans)
+        const digitsOnly = query.replace(/\D/g, '');
+        const isNumericQuery = digitsOnly.length >= 4 && digitsOnly.length === query.replace(/[\s+-]/g, '').length;
+        const isPatientCodePrefix = /^pat/i.test(query);
+
+        const orConditions: any[] = [];
+        if (isPatientCodePrefix) {
+            orConditions.push({ patientId: { startsWith: query.toUpperCase() } });
+        } else if (isNumericQuery) {
+            orConditions.push({ phone: { startsWith: digitsOnly } });
+            orConditions.push({ alternatePhone: { startsWith: digitsOnly } });
+            orConditions.push({ patientId: { startsWith: query } });
+        } else {
+            const words = query.split(/\s+/).filter(Boolean);
+            if (words.length > 1) {
+                orConditions.push({
+                    AND: words.map((w) => ({
+                        OR: [
+                            { firstName: { startsWith: w } },
+                            { lastName: { startsWith: w } },
+                        ]
+                    }))
+                });
+            } else {
+                orConditions.push({ firstName: { startsWith: query } });
+                orConditions.push({ lastName: { startsWith: query } });
+                orConditions.push({ patientId: { startsWith: query } });
+                if (digitsOnly.length >= 3) {
+                    orConditions.push({ phone: { startsWith: digitsOnly } });
+                }
+            }
+        }
+
         const patients = await prisma.patient.findMany({
-            where: {
-                OR: [
-                    { patientId: { contains: query } },
-                    { firstName: { contains: query } },
-                    { lastName: { contains: query } },
-                    { phone: { contains: query } }
-                ]
-            },
+            where: { OR: orConditions },
             take: 8,
             select: {
                 id: true,

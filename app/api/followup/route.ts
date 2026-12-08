@@ -1,14 +1,13 @@
-import { withAuth } from '@/lib/api-auth';
+import { withAuth, AuthenticatedRequest } from '@/lib/api-auth';
 import { NextRequest, NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 import { prisma } from '@/lib/prisma';
-import { getSession } from '@/lib/session';
 import { createFollowUpSchema } from '@/lib/validations/followup';
 
 async function _hms_GET(request: NextRequest) {
     try {
-        const session = await getSession();
-        if (!session) {
+        const user = (request as AuthenticatedRequest).user;
+        if (!user) {
             return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
         }
 
@@ -60,8 +59,8 @@ async function _hms_GET(request: NextRequest) {
 
 async function _hms_POST(request: NextRequest) {
     try {
-        const session = await getSession();
-        if (!session) {
+        const user = (request as AuthenticatedRequest).user;
+        if (!user) {
             return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
         }
 
@@ -73,8 +72,8 @@ async function _hms_POST(request: NextRequest) {
             scheduledDate: new Date(validatedData.scheduledDate),
         };
 
-        if (session.id && session.id !== 'admin-bypass-id') {
-            followUpData.createdById = session.id;
+        if (user.id && user.id !== 'admin-bypass-id') {
+            followUpData.createdById = user.id;
         }
 
         const followUp = await prisma.patientFollowUp.create({

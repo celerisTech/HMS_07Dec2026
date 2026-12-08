@@ -31,7 +31,8 @@ export function renderInteractiveFields(
   onOpenSignatureModal?: (role: 'NURSE' | 'DOCTOR' | 'INCHARGE' | 'DUTY_NURSE', title: string) => void,
   onOpenStopMedModal?: (medIndex: number, medName: string, source: 'RH007' | 'RH012') => void,
   onResumeMedication?: (medName: string) => void,
-  onDeleteMedication?: (medName: string) => void
+  onDeleteMedication?: (medName: string) => void,
+  onDeleteInvestigation?: (testName: string, itemIds?: string[], options?: { rowIdx?: number; roundDate?: string; removeAllOccurrences?: boolean }) => Promise<boolean> | void
 ) {
   const updateField = (key: string, value: any) => {
     setData(prev => ({ ...prev, [key]: value }));
@@ -78,6 +79,7 @@ export function renderInteractiveFields(
     completedBy,
     onOpenSignatureModal,
     onOpenStopMedModal,
+    onDeleteInvestigation,
   };
 
   switch (code) {
@@ -96,6 +98,7 @@ export function renderInteractiveFields(
           onOpenPrescription={onOpenPrescription}
           onOpenStopMedModal={onOpenStopMedModal}
           onResumeMedication={onResumeMedication}
+          onDeleteInvestigation={onDeleteInvestigation}
         />
       );
 

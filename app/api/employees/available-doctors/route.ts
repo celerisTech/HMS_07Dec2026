@@ -3,20 +3,13 @@ import { NextRequest, NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 import { prisma } from '@/lib/prisma';
 import { DayOfWeek } from 'prisma-client-custom';
-
-// In-memory cache for available doctors (15s TTL)
-const globalForAvailDocs = globalThis as any;
-if (!globalForAvailDocs._availDocsCache) { globalForAvailDocs._availDocsCache = new Map(); }
-const availDocsCache = globalForAvailDocs._availDocsCache;
-
-function invalidateAvailDocsCache() {
-    availDocsCache.clear();
-}
+import { serverCache } from '@/lib/services/server-cache.service';
 
 async function _hms_GET(request: NextRequest) {
     try {
         const searchParams = request.nextUrl.searchParams;
         const dateStr = searchParams.get('date');
+        const forceFresh = searchParams.get('fresh') === 'true';
 
         if (!dateStr) {
             return NextResponse.json(
@@ -25,105 +18,107 @@ async function _hms_GET(request: NextRequest) {
             );
         }
 
-        const now = Date.now();
-        const cached = availDocsCache.get(dateStr);
-        if (cached && cached.expiry > now) {
-            return NextResponse.json(cached.data);
-        }
+        const payload = await serverCache.getOrSet(
+            `doctors:available:${dateStr}`,
+            async () => {
+                const [year, month, day] = dateStr.split('-').map(Number);
+                const startOfDay = new Date(year, month - 1, day, 0, 0, 0, 0);
+                const endOfDay = new Date(year, month - 1, day + 1, 0, 0, 0, 0);
+                const days: DayOfWeek[] = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
+                const dayOfWeek = days[startOfDay.getDay()];
 
-        const [year, month, day] = dateStr.split('-').map(Number);
-        const startOfDay = new Date(year, month - 1, day, 0, 0, 0, 0);
-        const endOfDay = new Date(year, month - 1, day + 1, 0, 0, 0, 0);
-        const days: DayOfWeek[] = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
-        const dayOfWeek = days[startOfDay.getDay()];
-
-        // 1. Get all active doctors with their availability for the specific day
-        const doctors = await prisma.employee.findMany({
-            where: {
-                employeeType: 'DOCTOR',
-                employmentStatus: 'ACTIVE',
-            },
-            include: {
-                availability: {
+                // 1. Get all active doctors with lean select (excludes photoUrl LongText)
+                const doctors = await prisma.employee.findMany({
                     where: {
-                        dayOfWeek: dayOfWeek,
-                        isAvailable: true,
+                        employeeType: 'DOCTOR',
+                        employmentStatus: 'ACTIVE',
                     },
-                },
-            },
-            orderBy: {
-                firstName: 'asc',
-            },
-        });
-
-        // 2. Filter out doctors who don't have availability for today
-        const availableDoctors = doctors.filter(doc => doc.availability.length > 0);
-
-        // 3. Batch fetch all visits for today across all available doctors in ONE query to eliminate N+1 DB bottleneck
-        const doctorIds = availableDoctors.map(doc => doc.id);
-        const todayVisits = doctorIds.length > 0
-            ? await prisma.oPVisit.findMany({
-                where: {
-                    doctorId: { in: doctorIds },
-                    visitDate: {
-                        gte: startOfDay,
-                        lt: endOfDay,
+                    select: {
+                        id: true,
+                        employeeCode: true,
+                        firstName: true,
+                        lastName: true,
+                        specialization: true,
+                        consultationFee: true,
+                        availability: {
+                            where: {
+                                dayOfWeek: dayOfWeek,
+                                isAvailable: true,
+                            },
+                        },
                     },
-                },
-                select: {
-                    doctorId: true,
-                    tokenNumber: true,
-                    status: true,
-                },
-            })
-            : [];
+                    orderBy: {
+                        firstName: 'asc',
+                    },
+                });
 
-        // In-memory aggregation of booked tokens and next token per doctor
-        const statsByDoctor = new Map<string, { bookedCount: number; maxToken: number }>();
-        for (const visit of todayVisits) {
-            if (!visit.doctorId) continue;
-            const current = statsByDoctor.get(visit.doctorId) || { bookedCount: 0, maxToken: 0 };
-            if (visit.status !== 'CANCELLED') {
-                current.bookedCount += 1;
-            }
-            if (visit.tokenNumber > current.maxToken) {
-                current.maxToken = visit.tokenNumber;
-            }
-            statsByDoctor.set(visit.doctorId, current);
-        }
+                const availableDoctors = doctors.filter(doc => doc.availability.length > 0);
 
-        const formattedDoctors = availableDoctors.map((doc) => {
-            const range = doc.availability[0];
-            const stats = statsByDoctor.get(doc.id) || { bookedCount: 0, maxToken: 0 };
-            const bookedTokens = stats.bookedCount;
-            const nextToken = stats.maxToken > 0 ? stats.maxToken + 1 : 1;
-            const availableTokens = Math.max(0, range.maxTokens - bookedTokens);
+                // 2. Batch fetch all visits for today across all available doctors in ONE query
+                const doctorIds = availableDoctors.map(doc => doc.id);
+                const todayVisits = doctorIds.length > 0
+                    ? await prisma.oPVisit.findMany({
+                        where: {
+                            doctorId: { in: doctorIds },
+                            visitDate: {
+                                gte: startOfDay,
+                                lt: endOfDay,
+                            },
+                        },
+                        select: {
+                            doctorId: true,
+                            tokenNumber: true,
+                            status: true,
+                        },
+                    })
+                    : [];
 
-            return {
-                id: doc.id,
-                employeeCode: doc.employeeCode,
-                firstName: doc.firstName,
-                lastName: doc.lastName,
-                specialization: doc.specialization,
-                consultationFee: doc.consultationFee ? Number(doc.consultationFee) : null,
-                availability: {
-                    startTime: range.startTime,
-                    endTime: range.endTime,
-                    maxTokens: range.maxTokens,
-                    bookedTokens: bookedTokens,
-                    nextToken: nextToken,
-                    availableTokens: availableTokens,
-                    isAvailable: availableTokens > 0,
+                const statsByDoctor = new Map<string, { bookedCount: number; maxToken: number }>();
+                for (const visit of todayVisits) {
+                    if (!visit.doctorId) continue;
+                    const current = statsByDoctor.get(visit.doctorId) || { bookedCount: 0, maxToken: 0 };
+                    if (visit.status !== 'CANCELLED') {
+                        current.bookedCount += 1;
+                    }
+                    if (visit.tokenNumber > current.maxToken) {
+                        current.maxToken = visit.tokenNumber;
+                    }
+                    statsByDoctor.set(visit.doctorId, current);
                 }
-            };
-        });
 
-        const payload = {
-            success: true,
-            data: formattedDoctors,
-        };
+                const formattedDoctors = availableDoctors.map((doc) => {
+                    const range = doc.availability[0];
+                    const stats = statsByDoctor.get(doc.id) || { bookedCount: 0, maxToken: 0 };
+                    const bookedTokens = stats.bookedCount;
+                    const nextToken = stats.maxToken > 0 ? stats.maxToken + 1 : 1;
+                    const availableTokens = Math.max(0, range.maxTokens - bookedTokens);
 
-        availDocsCache.set(dateStr, { data: payload, expiry: now + 15000 });
+                    return {
+                        id: doc.id,
+                        employeeCode: doc.employeeCode,
+                        firstName: doc.firstName,
+                        lastName: doc.lastName,
+                        specialization: doc.specialization,
+                        consultationFee: doc.consultationFee ? Number(doc.consultationFee) : null,
+                        availability: {
+                            startTime: range.startTime,
+                            endTime: range.endTime,
+                            maxTokens: range.maxTokens,
+                            bookedTokens: bookedTokens,
+                            nextToken: nextToken,
+                            availableTokens: availableTokens,
+                            isAvailable: availableTokens > 0,
+                        }
+                    };
+                });
+
+                return {
+                    success: true,
+                    data: formattedDoctors,
+                };
+            },
+            { freshTtlMs: 15_000, staleTtlMs: 60_000, forceFresh }
+        );
 
         return NextResponse.json(payload);
     } catch (error: any) {

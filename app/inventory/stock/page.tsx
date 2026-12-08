@@ -27,6 +27,7 @@ import {
   FileSpreadsheet
 } from "lucide-react";
 import StandardHeader from "@/app/components/StandardHeader";
+import { useVirtualRows } from "@/lib/hooks/useVirtualRows";
 
 interface StockItem {
   id: number;
@@ -353,6 +354,14 @@ export default function StockListPage() {
 
     return result;
   }, [items, searchQuery, statusFilter, categoryFilter, sortBy]);
+
+  const {
+    containerRef: tableContainerRef,
+    visibleItems: visibleTableItems,
+    topSpacerHeight,
+    bottomSpacerHeight,
+    isVirtualized,
+  } = useVirtualRows(filteredAndSortedItems, { rowHeight: 56, overscan: 10, threshold: 80 });
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
@@ -704,9 +713,9 @@ export default function StockListPage() {
         ) : viewMode === "table" ? (
           /* TABLE VIEW */
           <div className="bg-white border border-slate-200 shadow-2xs overflow-hidden">
-            <div className="overflow-x-auto">
+            <div ref={tableContainerRef} className={`overflow-x-auto ${isVirtualized ? 'max-h-[72vh] overflow-y-auto' : ''}`}>
               <table className="w-full text-left border-collapse text-xs">
-                <thead>
+                <thead className={isVirtualized ? "sticky top-0 z-10" : undefined}>
                   <tr className="bg-slate-100 border-b border-slate-200 text-slate-700 text-[11px] uppercase tracking-wider font-extrabold">
                     <th className="py-2.5 px-3">Item Code</th>
                     <th className="py-2.5 px-3">Item & Formulation</th>
@@ -720,7 +729,12 @@ export default function StockListPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-medium">
-                  {filteredAndSortedItems.map((item) => {
+                  {topSpacerHeight > 0 && (
+                    <tr aria-hidden="true">
+                      <td colSpan={9} style={{ height: topSpacerHeight, padding: 0, border: 0 }} />
+                    </tr>
+                  )}
+                  {visibleTableItems.map((item) => {
                     const isZeroOrNegative = item.currentStock <= 0;
                     const isBelowReorder =
                       !isZeroOrNegative &&
@@ -868,6 +882,11 @@ export default function StockListPage() {
                       </tr>
                     );
                   })}
+                  {bottomSpacerHeight > 0 && (
+                    <tr aria-hidden="true">
+                      <td colSpan={9} style={{ height: bottomSpacerHeight, padding: 0, border: 0 }} />
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>

@@ -4,6 +4,7 @@ export const dynamic = 'force-dynamic';
 import prisma from '@/lib/prisma';
 import { randomUUID } from 'crypto';
 import { incidentFilterSchema, incidentCreateSchema, incidentPatchSchema } from '@/lib/validations/clinical-incident';
+import { getNextSequenceValue } from '@/lib/services/sequence.service';
 
 async function _hms_GET(request: Request) {
   try {
@@ -93,26 +94,25 @@ async function _hms_POST(request: Request) {
     const year = new Date().getFullYear();
     const prefix = `INC-${year}-`;
 
-    // Find highest incident number currently stored to prevent duplicate key collisions
-    const existingIncidents: any = await prisma.$queryRawUnsafe(
-      `SELECT incidentNumber FROM clinical_incidents WHERE incidentNumber LIKE ?`,
-      `${prefix}%`
-    );
-
-    let maxNum = 0;
-    if (Array.isArray(existingIncidents)) {
-      for (const row of existingIncidents) {
-        if (row?.incidentNumber) {
-          const suffix = String(row.incidentNumber).replace(prefix, '');
-          const parsed = parseInt(suffix, 10);
-          if (!isNaN(parsed) && parsed > maxNum) {
-            maxNum = parsed;
+    let nextSeq = await getNextSequenceValue(`INC-${year}`, async () => {
+      const existingIncidents: any = await prisma.$queryRawUnsafe(
+        `SELECT incidentNumber FROM clinical_incidents WHERE incidentNumber LIKE ?`,
+        `${prefix}%`
+      );
+      let maxNum = 0;
+      if (Array.isArray(existingIncidents)) {
+        for (const row of existingIncidents) {
+          if (row?.incidentNumber) {
+            const suffix = String(row.incidentNumber).replace(prefix, '');
+            const parsed = parseInt(suffix, 10);
+            if (!isNaN(parsed) && parsed > maxNum) {
+              maxNum = parsed;
+            }
           }
         }
       }
-    }
-
-    let nextSeq = maxNum + 1;
+      return maxNum;
+    });
     let incidentNumber = `${prefix}${String(nextSeq).padStart(4, '0')}`;
 
     let inserted = false;

@@ -49,8 +49,18 @@ export default function PatientFlowModule() {
 
   useEffect(() => {
     fetchFlow();
-    const interval = setInterval(fetchFlow, 60_000);
-    return () => clearInterval(interval);
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      fetchFlow();
+    }, 60_000);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') fetchFlow();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, []);
 
   const total = stages.reduce((sum, s) => sum + s.count, 0);

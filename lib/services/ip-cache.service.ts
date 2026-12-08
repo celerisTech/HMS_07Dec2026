@@ -21,6 +21,9 @@ class IpServerCache {
   private roomWardLookup: Map<string, any> | null = null;
   private roomWardLookupTime = 0;
 
+  private allWards: any[] | null = null;
+  private allWardsTime = 0;
+
   private admissionDetails = new Map<string, { data: any; time: number }>();
   private doctorNotes = new Map<string, { data: any; time: number }>();
   private surgicalNotes = new Map<string, { data: any; time: number }>();
@@ -127,6 +130,27 @@ class IpServerCache {
   setRoomWardLookup(lookup: Map<string, any>): void {
     this.roomWardLookup = lookup;
     this.roomWardLookupTime = Date.now();
+  }
+
+  invalidateWardLookups(): void {
+    this.wardLookup = null;
+    this.wardLookupTime = 0;
+    this.roomWardLookup = null;
+    this.roomWardLookupTime = 0;
+    this.allWards = null;
+    this.allWardsTime = 0;
+  }
+
+  getAllWards(): any[] | null {
+    if (this.allWards && Date.now() - this.allWardsTime < this.TTL_WARD_LOOKUP) {
+      return this.allWards;
+    }
+    return null;
+  }
+
+  setAllWards(wards: any[]): void {
+    this.allWards = wards;
+    this.allWardsTime = Date.now();
   }
 
   // Admission Details

@@ -27,6 +27,11 @@ async function _hms_GET(
             );
         }
 
+        const searchParams = request.nextUrl.searchParams;
+        const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
+        const limit = Math.min(Math.max(1, parseInt(searchParams.get('limit') || '50', 10) || 50), 100);
+        const skip = (page - 1) * limit;
+
         const [visits, observations] = await Promise.all([
             prisma.oPVisit.findMany({
                 where: {
@@ -41,6 +46,8 @@ async function _hms_GET(
                     ]
                 },
                 orderBy: { visitDate: 'desc' },
+                skip,
+                take: limit,
                 select: {
                     id: true,
                     visitDate: true,
@@ -68,6 +75,8 @@ async function _hms_GET(
                     }
                 },
                 orderBy: { observationDate: 'desc' },
+                skip,
+                take: limit,
                 select: {
                     id: true,
                     admissionId: true,

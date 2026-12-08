@@ -415,20 +415,41 @@ async function startNextServer(): Promise<string> {
     process.env.SESSION_SECRET = sessionSecret;
     logToFile(`SESSION_SECRET initialized (${sessionSecret.length} chars)`);
 
-    // ── DATABASE CONNECTIVITY CHECK ────────────────────────────────────────────
-    logToFile('Testing database connectivity...');
+    // ── PARALLEL DATABASE CHECK + NEXT.JS PREPARE ─────────────────────────────
+    logToFile('Testing database connectivity and preparing Next.js app in parallel...');
+    const dbCheckPromise = (async () => {
+        try {
+            const { PrismaClient } = require('prisma-client-custom');
+            const testPrisma = new PrismaClient();
+            await testPrisma.$queryRaw`SELECT 1`;
+            await testPrisma.$disconnect();
+            logToFile('Database connection: OK');
+            return { ok: true as const };
+        } catch (dbErr: any) {
+            return { ok: false as const, error: dbErr };
+        }
+    })();
+
+    const preparePromise = (async () => {
+        await nextApp.prepare();
+        logToFile('Next.js app prepared successfully');
+    })();
+
+    let dbCheckResult: { ok: true } | { ok: false; error: any };
     try {
-        const { PrismaClient } = require('prisma-client-custom');
-        const testPrisma = new PrismaClient();
-        await testPrisma.$queryRaw`SELECT 1`;
-        await testPrisma.$disconnect();
-        logToFile('Database connection: OK');
-    } catch (dbErr: any) {
-        logToFile(`Database connection FAILED: ${dbErr.message}`);
+        [dbCheckResult] = await Promise.all([dbCheckPromise, preparePromise]);
+    } catch (prepareErr: any) {
+        logToFile(`Error during nextApp.prepare(): ${prepareErr.stack || prepareErr}`);
+        throw prepareErr;
+    }
+
+    if (!dbCheckResult.ok) {
+        const dbErr = dbCheckResult.error;
+        logToFile(`Database connection FAILED: ${dbErr?.message || dbErr}`);
         await dialog.showErrorBox(
             'Cannot Connect to Database',
             `Failed to connect to the database server.\n\n` +
-            `Error: ${dbErr.message}\n\n` +
+            `Error: ${dbErr?.message || dbErr}\n\n` +
             `Please check:\n` +
             `• Is the database server running?\n` +
             `• Is the connection URL correct?\n\n` +
@@ -436,15 +457,6 @@ async function startNextServer(): Promise<string> {
         );
         app.quit();
         return 'error';
-    }
-
-    try {
-        logToFile('Preparing Next.js app...');
-        await nextApp.prepare();
-        logToFile('Next.js app prepared successfully');
-    } catch (prepareErr: any) {
-        logToFile(`Error during nextApp.prepare(): ${prepareErr.stack || prepareErr}`);
-        throw prepareErr;
     }
 
     createServer(async (req: any, res: any) => {

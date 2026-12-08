@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { withAuth, AuthenticatedRequest } from '@/lib/api-auth';
-import { getStoredRolePermissions, saveRolePermissions } from '@/lib/role-permissions-store';
+import { getStoredRolePermissions, saveRolePermissionsAsync } from '@/lib/role-permissions-store';
 import { prisma } from '@/lib/prisma';
 import { invalidateAuthCache } from '@/lib/auth-cache';
 import { invalidateUsersCache } from '@/lib/users-cache';
@@ -50,8 +50,8 @@ async function _hms_POST(request: NextRequest) {
             );
         }
 
-        // Save master role matrix
-        const saved = saveRolePermissions(role, permissions);
+        // Save master role matrix asynchronously without blocking the event loop
+        const saved = await saveRolePermissionsAsync(role, permissions);
         if (!saved) {
             return NextResponse.json(
                 { success: false, error: 'Failed to save role permissions' },

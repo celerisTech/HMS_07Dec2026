@@ -78,10 +78,18 @@ export default function OPDisplayBoard() {
         };
 
         fetchVisits();
-        const pollInterval = setInterval(fetchVisits, 5000);
+        const pollInterval = setInterval(() => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+            fetchVisits();
+        }, 5000);
+        const handleVisibility = () => {
+            if (document.visibilityState === 'visible') fetchVisits();
+        };
+        document.addEventListener('visibilitychange', handleVisibility);
         return () => {
             isMounted = false;
             clearInterval(pollInterval);
+            document.removeEventListener('visibilitychange', handleVisibility);
         };
     }, [selectedDoctorId]);
 

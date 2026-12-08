@@ -29,14 +29,38 @@ async function _hms_GET(
         }
 
         const patientId = patient.id;
+        const searchParams = request.nextUrl.searchParams;
+        const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
+        const limit = Math.min(Math.max(1, parseInt(searchParams.get('limit') || '50', 10) || 50), 100);
+        const skip = (page - 1) * limit;
 
-        const [bills, cashierRequests] = await Promise.all([
+        const [bills, totalBills, cashierRequests, billAgg, paidBillAgg, unpaidBillAgg, pendingCashierAgg] = await Promise.all([
             prisma.bill.findMany({
                 where: { patientId },
                 orderBy: { billDate: 'desc' },
+                skip,
+                take: limit,
                 include: {
-                    items: true,
-                    payments: true,
+                    items: {
+                        select: {
+                            id: true,
+                            description: true,
+                            quantity: true,
+                            unitPrice: true,
+                            amount: true,
+                            paymentMode: true,
+                        }
+                    },
+                    payments: {
+                        select: {
+                            id: true,
+                            paymentId: true,
+                            paymentDate: true,
+                            amount: true,
+                            paymentMode: true,
+                            transactionReference: true,
+                        }
+                    },
                     opVisit: {
                         select: {
                             id: true,
@@ -48,38 +72,52 @@ async function _hms_GET(
                     }
                 }
             }),
-
+            prisma.bill.count({ where: { patientId } }),
             prisma.cashierPaymentRequest.findMany({
                 where: {
-                    OR: [
-                        { patientId: patient.id },
-                        { patientId: patient.patientId }
-                    ]
+                    patientId: { in: [patient.id, patient.patientId] }
                 },
                 orderBy: { createdAt: 'desc' },
-                take: 50
+                take: limit,
+                select: {
+                    id: true,
+                    requestNumber: true,
+                    requestType: true,
+                    amount: true,
+                    status: true,
+                    paymentMode: true,
+                    invoiceNumber: true,
+                    createdAt: true,
+                }
+            }),
+            prisma.bill.aggregate({
+                where: { patientId },
+                _sum: { totalAmount: true, advancePaid: true, balanceAmount: true }
+            }),
+            prisma.bill.aggregate({
+                where: { patientId, paymentStatus: { in: ['PAID', 'paid'] } },
+                _sum: { totalAmount: true }
+            }),
+            prisma.bill.aggregate({
+                where: { patientId, NOT: { paymentStatus: { in: ['PAID', 'paid'] } } },
+                _sum: { balanceAmount: true, advancePaid: true }
+            }),
+            prisma.cashierPaymentRequest.aggregate({
+                where: {
+                    patientId: { in: [patient.id, patient.patientId] },
+                    status: 'PENDING'
+                },
+                _sum: { amount: true }
             })
         ]);
-
-        let totalBilled = 0;
-        let totalPaid = 0;
-        let outstandingAmount = 0;
 
         const formattedBills = bills.map(b => {
             const isPaid = b.paymentStatus === 'PAID' || b.paymentStatus === 'paid';
             const tot = Number(b.totalAmount || 0);
             const adv = Number(b.advancePaid || 0);
             const recordedPayments = Number(b.payments.reduce((acc, p) => acc + Number(p.amount || 0), 0));
-            // When bill is marked PAID, paidAmount reflects the full bill total
             const paid = isPaid ? Math.max(tot, recordedPayments || adv) : (recordedPayments || adv);
-            // When bill is marked PAID, balance due is strictly 0
             const bal = isPaid ? 0 : Math.max(0, Number(b.balanceAmount ?? (tot - paid)));
-
-            totalBilled += tot;
-            totalPaid += paid;
-            if (!isPaid && bal > 0) {
-                outstandingAmount += bal;
-            }
 
             return {
                 id: b.id,
@@ -116,10 +154,10 @@ async function _hms_GET(
             };
         });
 
-        // Cashier pending total
-        const pendingCashierTotal = cashierRequests
-            .filter(r => r.status === 'PENDING')
-            .reduce((acc, r) => acc + Number(r.amount || 0), 0);
+        const totalBilled = Number(billAgg._sum.totalAmount || 0);
+        const totalPaid = Number(paidBillAgg._sum.totalAmount || 0) + Number(unpaidBillAgg._sum.advancePaid || 0);
+        const outstandingAmount = Math.max(0, Number(unpaidBillAgg._sum.balanceAmount || 0));
+        const pendingCashierTotal = Number(pendingCashierAgg._sum.amount || 0);
 
         return NextResponse.json({
             success: true,
@@ -141,6 +179,12 @@ async function _hms_GET(
                     outstandingAmount: Math.round(Math.max(outstandingAmount, pendingCashierTotal)),
                     pendingCashierTotal: Math.round(pendingCashierTotal)
                 }
+            },
+            pagination: {
+                page,
+                limit,
+                total: totalBills,
+                totalPages: Math.ceil(totalBills / limit)
             }
         });
     } catch (error: any) {

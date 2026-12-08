@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { OPVisitStatus } from 'prisma-client-custom';
 import { ensureAppointmentsTable } from '@/lib/appointments-db';
+import { serverCache } from '@/lib/services/server-cache.service';
 import crypto from 'crypto';
 
 export const dynamic = 'force-dynamic';
@@ -20,47 +21,90 @@ async function _hms_GET(
             );
         }
 
-        const visit = await prisma.oPVisit.findUnique({
-            where: { id: cleanId },
-            include: {
-                patient: {
-                    include: {
-                        medicalHistory: {
-                            orderBy: { createdAt: 'desc' }
-                        },
-                        regularMedications: {
-                            orderBy: { isActive: 'desc' }
-                        },
-                        allergies: true,
-                    }
-                },
-                doctor: true,
-                diagnosticOrders: {
-                    include: {
-                        items: true
-                    },
-                    orderBy: { createdAt: 'desc' }
-                },
-                prescriptions: {
-                    include: {
-                        items: true
-                    },
-                    orderBy: { createdAt: 'desc' }
-                },
-                paymentRequests: {
-                    orderBy: { createdAt: 'desc' }
-                },
-                bills: {
-                    include: { items: true },
-                    orderBy: { createdAt: 'desc' }
-                },
-                billingItems: true,
-                eyeExam: true,
-                opticalRx: true
-            }
-        });
+        const forceFresh = request.nextUrl.searchParams.get('fresh') === 'true';
 
-        if (!visit) {
+        const dataPayload = await serverCache.getOrSet(
+            `op:visit:${cleanId}`,
+            async () => {
+                const [visitCore, diagnosticOrders, prescriptions, bills] = await Promise.all([
+                    prisma.oPVisit.findUnique({
+                        where: { id: cleanId },
+                        include: {
+                            patient: {
+                                include: {
+                                    medicalHistory: {
+                                        orderBy: { createdAt: 'desc' }
+                                    },
+                                    regularMedications: {
+                                        orderBy: { isActive: 'desc' }
+                                    },
+                                    allergies: true,
+                                }
+                            },
+                            doctor: {
+                                select: {
+                                    id: true,
+                                    employeeCode: true,
+                                    firstName: true,
+                                    lastName: true,
+                                    specialization: true,
+                                    qualification: true,
+                                    consultationFee: true,
+                                }
+                            },
+                            paymentRequests: {
+                                orderBy: { createdAt: 'desc' }
+                            },
+                            billingItems: true,
+                            eyeExam: true,
+                            opticalRx: true
+                        }
+                    }),
+                    prisma.diagnosticOrder.findMany({
+                        where: { opVisitId: cleanId },
+                        include: { items: true },
+                        orderBy: { createdAt: 'desc' }
+                    }),
+                    prisma.oPPrescription.findMany({
+                        where: { opVisitId: cleanId },
+                        include: { items: true },
+                        orderBy: { createdAt: 'desc' }
+                    }),
+                    prisma.bill.findMany({
+                        where: { opVisitId: cleanId },
+                        include: { items: true },
+                        orderBy: { createdAt: 'desc' }
+                    }),
+                ]);
+
+                if (!visitCore) return null;
+
+                const visit = {
+                    ...visitCore,
+                    diagnosticOrders,
+                    prescriptions,
+                    bills,
+                };
+
+                let notesObj: any = {};
+                if (visit.notes) {
+                    try {
+                        if (typeof visit.notes === 'string' && visit.notes.trim().startsWith('{')) {
+                            notesObj = JSON.parse(visit.notes);
+                        }
+                    } catch {}
+                }
+                const respRate = notesObj.respiratoryRate || notesObj.vitals?.respiratoryRate || (visit as any).respiratoryRate || null;
+
+                return {
+                    ...visit,
+                    respiratoryRate: respRate,
+                };
+            },
+            { freshTtlMs: 20_000, staleTtlMs: 180_000, forceFresh }
+        );
+
+        if (!dataPayload) {
             console.warn(`[OP Visit API] Visit not found for ID: ${cleanId}`);
             return NextResponse.json(
                 { success: false, error: 'Visit not found' },
@@ -68,22 +112,9 @@ async function _hms_GET(
             );
         }
 
-        let notesObj: any = {};
-        if (visit.notes) {
-            try {
-                if (typeof visit.notes === 'string' && visit.notes.trim().startsWith('{')) {
-                    notesObj = JSON.parse(visit.notes);
-                }
-            } catch {}
-        }
-        const respRate = notesObj.respiratoryRate || notesObj.vitals?.respiratoryRate || (visit as any).respiratoryRate || null;
-
         return NextResponse.json({
             success: true,
-            data: {
-                ...visit,
-                respiratoryRate: respRate,
-            }
+            data: dataPayload
         });
     } catch (error: any) {
         console.error('Error fetching OP visit:', error);
@@ -212,7 +243,17 @@ async function _hms_PATCH(
                         allergies: true
                     }
                 },
-                doctor: true
+                doctor: {
+                    select: {
+                        id: true,
+                        employeeCode: true,
+                        firstName: true,
+                        lastName: true,
+                        specialization: true,
+                        qualification: true,
+                        consultationFee: true,
+                    }
+                }
             }
         });
 
@@ -436,6 +477,7 @@ async function _hms_PATCH(
         }
 
         const respRate = savedNotesObj.respiratoryRate || savedNotesObj.vitals?.respiratoryRate || null;
+        serverCache.invalidatePrefix('op:');
 
         return NextResponse.json({
             success: true,

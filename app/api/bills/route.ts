@@ -4,23 +4,15 @@ export const dynamic = 'force-dynamic';
 import { prisma } from '@/lib/prisma';
 import { billQuerySchema } from '@/lib/validations/billing';
 import { BillType } from 'prisma-client-custom';
-
-// In-memory cache for bills list (10s TTL)
-const billsCache = new Map<string, { data: any; expiry: number }>();
-
-function invalidateBillsCache() {
-  billsCache.clear();
-}
+import { serverCache } from '@/lib/services/server-cache.service';
 
 async function _hms_GET(request: NextRequest) {
   try {
     const searchParams = request.nextUrl.searchParams;
-    const cacheKey = searchParams.toString();
-    const now = Date.now();
-    const cached = billsCache.get(cacheKey);
-    if (cached && cached.expiry > now) {
-      return NextResponse.json(cached.data);
-    }
+    const cacheKey = `bills:list:${searchParams.toString()}`;
+    const forceFresh = searchParams.get('fresh') === 'true';
+
+    const payload = await serverCache.getOrSet(cacheKey, async () => {
 
     const query = {
       page: searchParams.get('page') || '1',
@@ -34,9 +26,11 @@ async function _hms_GET(request: NextRequest) {
     };
 
     const validatedQuery = billQuerySchema.parse(query);
-    const page = parseInt(validatedQuery.page);
-    const limit = parseInt(validatedQuery.limit);
+    const page = Math.max(1, parseInt(validatedQuery.page));
+    const limit = Math.min(Math.max(1, parseInt(validatedQuery.limit)), 100);
     const skip = (page - 1) * limit;
+    const cursor = searchParams.get('cursor')?.trim() || undefined;
+    const skipCount = searchParams.get('skipCount') === 'true';
 
     const where: any = {};
 
@@ -70,32 +64,33 @@ async function _hms_GET(request: NextRequest) {
       }
     }
 
-    // Search filter (bill number or patient name)
-    if (validatedQuery.search) {
+    // Search filter (bill number or patient UHID/name prefix — index-friendly on 10M+ rows)
+    const searchStr = validatedQuery.search?.trim();
+    if (searchStr) {
       where.OR = [
-        { billNumber: { contains: validatedQuery.search, mode: 'insensitive' } },
+        { billNumber: { startsWith: searchStr } },
         {
           patient: {
             OR: [
-              { firstName: { contains: validatedQuery.search, mode: 'insensitive' } },
-              { lastName: { contains: validatedQuery.search, mode: 'insensitive' } },
-              { patientId: { contains: validatedQuery.search, mode: 'insensitive' } },
+              { patientId: { startsWith: searchStr } },
+              { firstName: { startsWith: searchStr } },
+              { lastName: { startsWith: searchStr } },
             ],
           },
         },
       ];
     }
 
-    // Get bills with pagination
-    // Type assertion needed until Prisma client is regenerated
+    // Get bills with pagination (supports keyset cursor & optional skipCount)
     const [bills, total] = await Promise.all([
       prisma.bill.findMany({
         where,
-        skip,
+        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : { skip }),
         take: limit,
-        orderBy: {
-          billDate: 'desc',
-        },
+        orderBy: [
+          { billDate: 'desc' },
+          { id: 'desc' },
+        ],
         include: {
           patient: {
             select: {
@@ -107,7 +102,12 @@ async function _hms_GET(request: NextRequest) {
             },
           },
           opVisit: {
-            include: {
+            select: {
+              id: true,
+              visitDate: true,
+              tokenNumber: true,
+              visitType: true,
+              status: true,
               doctor: {
                 select: {
                   id: true,
@@ -119,7 +119,13 @@ async function _hms_GET(request: NextRequest) {
             },
           },
           admission: {
-            include: {
+            select: {
+              id: true,
+              admissionDate: true,
+              dischargeDate: true,
+              status: true,
+              roomNumber: true,
+              bedNumber: true,
               doctor: {
                 select: {
                   id: true,
@@ -144,21 +150,23 @@ async function _hms_GET(request: NextRequest) {
           },
         },
       }),
-      prisma.bill.count({ where }),
+      skipCount ? Promise.resolve(-1) : prisma.bill.count({ where }),
     ]);
 
-    const payload = {
+    const nextCursor = bills.length === limit ? bills[bills.length - 1]?.id ?? null : null;
+
+    return {
       success: true,
       data: bills,
       pagination: {
         page,
         limit,
         total,
-        totalPages: Math.ceil(total / limit),
+        totalPages: total >= 0 ? Math.ceil(total / limit) : null,
+        nextCursor,
       },
     };
-
-    billsCache.set(cacheKey, { data: payload, expiry: now + 10000 });
+    }, { freshTtlMs: 20_000, staleTtlMs: 180_000, forceFresh });
 
     return NextResponse.json(payload);
   } catch (error: any) {

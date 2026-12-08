@@ -31,15 +31,16 @@ import PatientJourneyStepper from '../PatientJourneyStepper';
 import PatientAlerts from '../PatientAlerts';
 import PatientQuickActions from '../PatientQuickActions';
 
-// Tabs
+import dynamic from 'next/dynamic';
 import OverviewTab from './OverviewTab';
-import VisitsTab from './VisitsTab';
-import BillingTab from './BillingTab';
-import PharmacyTab from './PharmacyTab';
-import InvestigationsTab from './InvestigationsTab';
-import VitalsTab from './VitalsTab';
-import AdmissionsTab from './AdmissionsTab';
-import RecordVitalsModal from './RecordVitalsModal';
+
+const VisitsTab = dynamic(() => import('./VisitsTab'), { ssr: false });
+const BillingTab = dynamic(() => import('./BillingTab'), { ssr: false });
+const PharmacyTab = dynamic(() => import('./PharmacyTab'), { ssr: false });
+const InvestigationsTab = dynamic(() => import('./InvestigationsTab'), { ssr: false });
+const VitalsTab = dynamic(() => import('./VitalsTab'), { ssr: false });
+const AdmissionsTab = dynamic(() => import('./AdmissionsTab'), { ssr: false });
+const RecordVitalsModal = dynamic(() => import('./RecordVitalsModal'), { ssr: false });
 import {
   ClinicalTab,
   FollowUpsTab,
@@ -123,49 +124,8 @@ export default function PatientWorkspace({ patientId }: PatientWorkspaceProps) {
     markTabLoaded(activeTab);
   }, [activeTab, markTabLoaded]);
 
-  // Aggressive parallel prefetch of all tabs in the background into memory
-  useEffect(() => {
-    if (!patientId) return;
-
-    const encId = encodeURIComponent(patientId);
-
-    // Fire all main tab endpoints in parallel without blocking UI
-    Promise.allSettled([
-      // 1. Visits
-      !hmsStore.has(`patient_visits_${patientId}`) &&
-        apiClient.get(`/patients/${encId}/visits?limit=25`).then(res => {
-          if (res.data?.success) hmsStore.set(`patient_visits_${patientId}`, res.data.data || [], 180000);
-        }),
-      // 2. Billing
-      !hmsStore.has(`patient_billing_${patientId}`) &&
-        apiClient.get(`/patients/${encId}/bills`).then(res => {
-          if (res.data?.success) hmsStore.set(`patient_billing_${patientId}`, res.data.data, 180000);
-        }),
-      // 3. Pharmacy / Medications
-      !hmsStore.has(`patient_pharmacy_${patientId}`) &&
-        apiClient.get(`/patients/${encId}/prescriptions`).then(res => {
-          if (res.data?.success) hmsStore.set(`patient_pharmacy_${patientId}`, res.data.data, 180000);
-        }),
-      // 4. Investigations
-      !hmsStore.has(`patient_investigations_${patientId}`) &&
-        apiClient.get(`/patients/${encId}/investigations`).then(res => {
-          if (res.data?.success) hmsStore.set(`patient_investigations_${patientId}`, res.data.data || [], 180000);
-        }),
-      // 5. Vitals
-      !hmsStore.has(`patient_vitals_${patientId}`) &&
-        apiClient.get(`/patients/${encId}/vitals`).then((res: any) => {
-          const payload = res?.data?.success !== undefined ? res.data : res;
-          if (payload?.success && Array.isArray(payload.data)) {
-            hmsStore.set(`patient_vitals_${patientId}`, payload.data, 180000);
-          }
-        }),
-      // 6. Admissions
-      !hmsStore.has(`patient_admissions_${patientId}`) &&
-        apiClient.get(`/patients/${encId}/admissions`).then((res: any) => {
-          if (res?.data?.success) hmsStore.set(`patient_admissions_${patientId}`, res.data.data || [], 180000);
-        })
-    ]).catch(() => {});
-  }, [patientId]);
+  // Lazy tab loading: individual tabs load on demand only when activated
+  // (avoids eager 6-endpoint history bursts on initial workspace open)
 
   // Capture the caller / entry route so Esc and Back always return to where the user came from
   const entryReferrerRef = useRef<string | null>(null);

@@ -16,6 +16,7 @@ interface RequestConfig {
     method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
     body?: any;
     headers?: Record<string, string>;
+    signal?: AbortSignal;
 }
 
 // ============================================================================
@@ -34,11 +35,11 @@ class ApiClient {
     }
 
     private async request<T>(endpoint: string, config: RequestConfig = {}): Promise<T> {
-        const { method = 'GET', body, headers = {} } = config;
+        const { method = 'GET', body, headers = {}, signal } = config;
 
-        // Deduplicate GET requests
+        // Deduplicate GET requests (only when caller didn't attach a per-request AbortSignal)
         const cacheKey = `${method}:${endpoint}:${JSON.stringify(body || {})}`;
-        if (method === 'GET' && this.inflightRequests.has(cacheKey)) {
+        if (method === 'GET' && !signal && this.inflightRequests.has(cacheKey)) {
             return this.inflightRequests.get(cacheKey);
         }
 
@@ -66,9 +67,18 @@ class ApiClient {
                 requestOptions.body = JSON.stringify(body);
             }
 
-            // Create abort controller for timeout
+            // Create abort controller for timeout and optional external cancellation
             const controller = new AbortController();
             const timeoutId = setTimeout(() => controller.abort(), this.timeout);
+            const onExternalAbort = () => controller.abort();
+            if (signal) {
+                if (signal.aborted) {
+                    clearTimeout(timeoutId);
+                    controller.abort();
+                } else {
+                    signal.addEventListener('abort', onExternalAbort, { once: true });
+                }
+            }
 
             try {
                 const response = await fetch(`${this.baseURL}${endpoint}`, {
@@ -77,6 +87,7 @@ class ApiClient {
                 });
 
                 clearTimeout(timeoutId);
+                if (signal) signal.removeEventListener('abort', onExternalAbort);
 
                 // Handle 401 Unauthorized
                 if (response.status === 401) {
@@ -115,16 +126,16 @@ class ApiClient {
             }
         })();
 
-        // Store the promise if it's a GET request
-        if (method === 'GET') {
+        // Store the promise if it's a shared GET request
+        if (method === 'GET' && !signal) {
             this.inflightRequests.set(cacheKey, requestPromise);
         }
 
         return requestPromise;
     }
 
-    async get<T>(endpoint: string): Promise<T> {
-        return this.request<T>(endpoint, { method: 'GET' });
+    async get<T>(endpoint: string, options?: { signal?: AbortSignal }): Promise<T> {
+        return this.request<T>(endpoint, { method: 'GET', signal: options?.signal });
     }
 
     async post<T>(endpoint: string, data: any): Promise<T> {

@@ -4,14 +4,12 @@ import { prisma } from '@/lib/prisma';
 import { DEFAULT_OP_CASESHEET_CONFIG } from '@/lib/config/op-casesheet-config';
 import { DEFAULT_WARD_TYPES } from '@/lib/config/ward-types';
 import { invalidateBillingVoucherPolicyCache } from '@/lib/services/billing-ledger.service';
+import { serverCache } from '@/lib/services/server-cache.service';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
 let isTableEnsured = false;
-let cachedSettings: Record<string, any> | null = null;
-let lastCacheTime = 0;
-const CACHE_TTL_MS = 30000; // 30 seconds cache
 
 // Ensure hospital_settings table exists only once per process lifecycle
 async function ensureTable() {
@@ -62,52 +60,46 @@ const DEFAULT_BILLING_VOUCHER_POLICY = {
 };
 
 async function _hms_GET(request: NextRequest) {
-    const now = Date.now();
-    // Return cached settings if fresh to prevent connection pool exhaustion
-    if (cachedSettings && (now - lastCacheTime < CACHE_TTL_MS)) {
-        return NextResponse.json({
-            success: true,
-            data: cachedSettings
-        });
-    }
-
+    const forceFresh = request.nextUrl.searchParams.get('fresh') === 'true';
     try {
-        await ensureTable();
-        const rows: any[] = await prisma.$queryRawUnsafe(
-            'SELECT settingKey, settingValue FROM hospital_settings'
-        );
-        const settingsMap: Record<string, any> = {};
-        if (Array.isArray(rows)) {
-            rows.forEach((r: any) => {
-                try {
-                    settingsMap[r.settingKey] = JSON.parse(r.settingValue);
-                } catch {
-                    settingsMap[r.settingKey] = r.settingValue;
+        const resultData = await serverCache.getOrSet(
+            'settings:hospital:all',
+            async () => {
+                await ensureTable();
+                const rows: any[] = await prisma.$queryRawUnsafe(
+                    'SELECT settingKey, settingValue FROM hospital_settings'
+                );
+                const settingsMap: Record<string, any> = {};
+                if (Array.isArray(rows)) {
+                    rows.forEach((r: any) => {
+                        try {
+                            settingsMap[r.settingKey] = JSON.parse(r.settingValue);
+                        } catch {
+                            settingsMap[r.settingKey] = r.settingValue;
+                        }
+                    });
                 }
-            });
-        }
 
-        // Return registration fee, pharmacy payment mode, time configs, and op workflow mode with fallback defaults
-        const registrationFee = settingsMap.registration_fee || DEFAULT_REGISTRATION_FEE;
-        const pharmacyPaymentMode = settingsMap.pharmacy_payment_mode || DEFAULT_PHARMACY_PAYMENT_MODE;
-        const timeSettings = settingsMap.time_settings || DEFAULT_TIME_SETTINGS;
-        const opCasesheetConfig = settingsMap.op_casesheet_config || DEFAULT_OP_CASESHEET_CONFIG;
-        const opWorkflowMode = settingsMap.op_workflow_mode || DEFAULT_OP_WORKFLOW_MODE;
-        const billingVoucherPolicy = settingsMap.billing_voucher_policy || DEFAULT_BILLING_VOUCHER_POLICY;
+                const registrationFee = settingsMap.registration_fee || DEFAULT_REGISTRATION_FEE;
+                const pharmacyPaymentMode = settingsMap.pharmacy_payment_mode || DEFAULT_PHARMACY_PAYMENT_MODE;
+                const timeSettings = settingsMap.time_settings || DEFAULT_TIME_SETTINGS;
+                const opCasesheetConfig = settingsMap.op_casesheet_config || DEFAULT_OP_CASESHEET_CONFIG;
+                const opWorkflowMode = settingsMap.op_workflow_mode || DEFAULT_OP_WORKFLOW_MODE;
+                const billingVoucherPolicy = settingsMap.billing_voucher_policy || DEFAULT_BILLING_VOUCHER_POLICY;
 
-        const resultData = {
-            ...settingsMap,
-            registration_fee: registrationFee,
-            pharmacy_payment_mode: pharmacyPaymentMode,
-            time_settings: timeSettings,
-            op_casesheet_config: opCasesheetConfig,
-            op_workflow_mode: opWorkflowMode,
-            billing_voucher_policy: billingVoucherPolicy,
-            ward_types: settingsMap.ward_types || DEFAULT_WARD_TYPES
-        };
-
-        cachedSettings = resultData;
-        lastCacheTime = now;
+                return {
+                    ...settingsMap,
+                    registration_fee: registrationFee,
+                    pharmacy_payment_mode: pharmacyPaymentMode,
+                    time_settings: timeSettings,
+                    op_casesheet_config: opCasesheetConfig,
+                    op_workflow_mode: opWorkflowMode,
+                    billing_voucher_policy: billingVoucherPolicy,
+                    ward_types: settingsMap.ward_types || DEFAULT_WARD_TYPES
+                };
+            },
+            { freshTtlMs: 60_000, staleTtlMs: 300_000, forceFresh }
+        );
 
         return NextResponse.json({
             success: true,
@@ -157,9 +149,9 @@ async function _hms_POST(request: NextRequest) {
             ON DUPLICATE KEY UPDATE settingValue = VALUES(settingValue), updatedAt = CURRENT_TIMESTAMP
         `, key, serialized);
 
-        // Invalidate cache on write
-        cachedSettings = null;
-        lastCacheTime = 0;
+        // Invalidate cache on write across L1 & Redis
+        serverCache.invalidatePrefix('settings:');
+        serverCache.invalidatePrefix('master:');
         if (key === 'billing_voucher_policy') {
             invalidateBillingVoucherPolicyCache();
         }

@@ -1,14 +1,8 @@
-import { PrismaClient } from '@prisma/client';
+import { getNextSequenceValue } from '@/lib/services/sequence.service';
 
-export async function generatePaymentRequestNumber(prisma: any) {
+export async function generatePaymentRequestNumber(_prisma?: any) {
     const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-    const countStr = await prisma.cashierPaymentRequest.count({
-        where: {
-            createdAt: {
-                gte: new Date(new Date().setHours(0, 0, 0, 0)),
-            }
-        }
-    });
+    const seq = await getNextSequenceValue(`REQ-${dateStr}`);
     const randomStr = Math.random().toString(36).substring(2, 6).toUpperCase();
-    return `REQ-${dateStr}-${(countStr + 1).toString().padStart(3, '0')}-${randomStr}`;
+    return `REQ-${dateStr}-${String(seq).padStart(3, '0')}-${randomStr}`;
 }

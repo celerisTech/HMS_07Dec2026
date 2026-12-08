@@ -1,5 +1,6 @@
-// In-memory cache for OP visits and OP stats
+import { serverCache } from './server-cache.service';
 
+// In-memory cache for OP visits and OP stats (backed by unified ServerCache L1 + Redis L2)
 const opVisitsCache = new Map<string, { data: any; expiry: number }>();
 const opStatsCache = new Map<string, { data: any; expiry: number }>();
 
@@ -17,6 +18,8 @@ export function setCachedOpVisits(key: string, data: any, ttlMs: number = 10000)
 
 export function invalidateOpVisitsCache() {
     opVisitsCache.clear();
+    serverCache.invalidatePrefix('op:');
+    serverCache.invalidatePrefix('dashboard:');
 }
 
 export function getCachedOpStats(key: string) {
@@ -33,4 +36,5 @@ export function setCachedOpStats(key: string, data: any, ttlMs: number = 15000) 
 
 export function invalidateOpStatsCache() {
     opStatsCache.clear();
+    serverCache.invalidatePrefix('op:');
 }

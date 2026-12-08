@@ -1,8 +1,8 @@
 import { withAuth } from '@/lib/api-auth';
 import { NextRequest, NextResponse } from 'next/server';
-import { PrismaClient } from 'prisma-client-custom';
+import prisma from '@/lib/prisma';
 
-const prisma = new PrismaClient();
+// Using shared prisma singleton from @/lib/prisma
 
 // DELETE: Remove an item assignment from a room
 async function _hms_DELETE(

@@ -4,12 +4,10 @@ export const dynamic = 'force-dynamic';
 import { prisma } from '@/lib/prisma';
 import { createOPVisitSchema, opVisitQuerySchema } from '@/lib/validations/op-visit';
 import { OPVisitStatus } from 'prisma-client-custom';
-
-// In-memory cache for OP visits (10s TTL)
-const opVisitsCache = new Map<string, { data: any; expiry: number }>();
+import { serverCache } from '@/lib/services/server-cache.service';
 
 function invalidateOpVisitsCache() {
-    opVisitsCache.clear();
+    serverCache.invalidatePrefix('op:');
 }
 
 /**
@@ -49,12 +47,10 @@ function parseDateParam(dateStr?: string): Date | null {
 async function _hms_GET(request: NextRequest) {
     try {
         const searchParams = request.nextUrl.searchParams;
-        const cacheKey = searchParams.toString();
-        const now = Date.now();
-        const cached = opVisitsCache.get(cacheKey);
-        if (cached && cached.expiry > now) {
-            return NextResponse.json(cached.data);
-        }
+        const cacheKey = `op:visits:${searchParams.toString()}`;
+        const forceFresh = searchParams.get('fresh') === 'true';
+
+        const payload = await serverCache.getOrSet(cacheKey, async () => {
 
         // Helper to convert null or empty/whitespace string to undefined
         const getParam = (key: string) => {
@@ -79,9 +75,11 @@ async function _hms_GET(request: NextRequest) {
         };
 
         const validatedQuery = opVisitQuerySchema.parse(query);
-        const page = parseInt(validatedQuery.page);
-        const limit = parseInt(validatedQuery.limit);
+        const page = Math.max(1, parseInt(validatedQuery.page));
+        const limit = Math.min(Math.max(1, parseInt(validatedQuery.limit)), 100);
         const skip = (page - 1) * limit;
+        const cursor = getParam('cursor');
+        const skipCount = getParam('skipCount') === 'true';
 
         const where: any = {};
 
@@ -147,27 +145,31 @@ async function _hms_GET(request: NextRequest) {
         if (validatedQuery.station) {
             where.currentStation = validatedQuery.station;
         }
-        // Search filter (by patient name or token number)
+        // Search filter (by token number, phone, or prefix of patient/doctor name & UHID — index-friendly on 10M+ rows)
         if (validatedQuery.search) {
-            const searchNum = parseInt(validatedQuery.search);
-            if (!isNaN(searchNum)) {
+            const searchStr = validatedQuery.search.trim();
+            const isPureDigits = /^\d+$/.test(searchStr);
+            const searchNum = isPureDigits ? parseInt(searchStr, 10) : NaN;
+            if (isPureDigits && searchStr.length <= 4 && !isNaN(searchNum)) {
                 where.tokenNumber = searchNum;
+            } else if (isPureDigits && searchStr.length >= 5) {
+                where.patient = { phone: { startsWith: searchStr } };
             } else {
                 where.OR = [
                     {
                         patient: {
                             OR: [
-                                { firstName: { contains: validatedQuery.search, mode: 'insensitive' } },
-                                { lastName: { contains: validatedQuery.search, mode: 'insensitive' } },
-                                { patientId: { contains: validatedQuery.search, mode: 'insensitive' } },
+                                { patientId: { startsWith: searchStr } },
+                                { firstName: { startsWith: searchStr } },
+                                { lastName: { startsWith: searchStr } },
                             ],
                         },
                     },
                     {
                         doctor: {
                             OR: [
-                                { firstName: { contains: validatedQuery.search, mode: 'insensitive' } },
-                                { lastName: { contains: validatedQuery.search, mode: 'insensitive' } },
+                                { firstName: { startsWith: searchStr } },
+                                { lastName: { startsWith: searchStr } },
                             ],
                         },
                     },
@@ -216,7 +218,7 @@ async function _hms_GET(request: NextRequest) {
         const [visits, total] = await Promise.all([
             prisma.oPVisit.findMany({
                 where,
-                skip,
+                ...(cursor ? { cursor: { id: cursor }, skip: 1 } : { skip }),
                 take: limit,
                 orderBy: [
                     { visitDate: 'desc' },
@@ -327,21 +329,23 @@ async function _hms_GET(request: NextRequest) {
                     }
                 },
             }),
-            prisma.oPVisit.count({ where }),
+            skipCount ? Promise.resolve(-1) : prisma.oPVisit.count({ where }),
         ]);
 
-        const payload = {
+        const nextCursor = visits.length === limit ? visits[visits.length - 1]?.id ?? null : null;
+
+        return {
             success: true,
             data: visits,
             pagination: {
                 total,
                 page,
                 limit,
-                totalPages: Math.ceil(total / limit),
+                totalPages: total >= 0 ? Math.ceil(total / limit) : null,
+                nextCursor,
             },
         };
-
-        opVisitsCache.set(cacheKey, { data: payload, expiry: now + 10000 });
+        }, { freshTtlMs: 20_000, staleTtlMs: 180_000, forceFresh });
 
         return NextResponse.json(payload);
     } catch (error: any) {
@@ -401,9 +405,11 @@ async function _hms_POST(request: NextRequest) {
             }),
             prisma.patient.findUnique({
                 where: { id: validatedData.patientId },
+                select: { id: true, firstName: true, lastName: true },
             }),
             prisma.employee.findUnique({
                 where: { id: validatedData.doctorId },
+                select: { id: true, firstName: true, lastName: true, employeeType: true, employmentStatus: true, consultationFee: true },
             }),
             prisma.cashierPaymentRequest.findFirst({
                 where: {
@@ -422,19 +428,6 @@ async function _hms_POST(request: NextRequest) {
             );
         }
 
-        const tokenNumber = lastVisit ? lastVisit.tokenNumber + 1 : 1;
-
-        // Check max tokens
-        if (tokenNumber > availability.maxTokens) {
-            return NextResponse.json(
-                {
-                    success: false,
-                    error: `Maximum tokens (${availability.maxTokens}) reached for this day`,
-                },
-                { status: 400 }
-            );
-        }
-
         if (!patient) {
             return NextResponse.json(
                 { success: false, error: 'Patient not found' },
@@ -449,49 +442,77 @@ async function _hms_POST(request: NextRequest) {
             );
         }
 
-        // Create OP visit
-        // Type assertion needed until Prisma client is regenerated
-        const visit = await prisma.oPVisit.create({
-            data: {
-                visitDate: new Date(visitDate),
-                tokenNumber,
-                patientId: validatedData.patientId,
-                doctorId: validatedData.doctorId,
-                visitType: validatedData.visitType || null,
-                chiefComplaint: validatedData.chiefComplaint || null,
-                notes: validatedData.notes || null,
-                weight: validatedData.weight || null,
-                height: validatedData.height || null,
-                bloodPressure: validatedData.bloodPressure || null,
-                saturation: validatedData.saturation || null,
-                // temperature: validatedData.temperature || null,
-                pulseRate: validatedData.pulseRate || null,
-                status: 'REGISTERED',
-                currentStation: 'BILLING',
-            },
-            include: {
-                patient: {
-                    select: {
-                        id: true,
-                        patientId: true,
-                        firstName: true,
-                        lastName: true,
-                        phone: true,
-                        gender: true,
-                        dateOfBirth: true,
+        // Create OP visit with optimistic retry on concurrent token collision (P2002)
+        let tokenNumber = lastVisit ? lastVisit.tokenNumber + 1 : 1;
+        let visit: any = null;
+        for (let attempt = 0; attempt < 4; attempt++) {
+            if (tokenNumber > availability.maxTokens) {
+                return NextResponse.json(
+                    {
+                        success: false,
+                        error: `Maximum tokens (${availability.maxTokens}) reached for this day`,
                     },
-                },
-                doctor: {
-                    select: {
-                        id: true,
-                        employeeCode: true,
-                        firstName: true,
-                        lastName: true,
-                        specialization: true,
+                    { status: 400 }
+                );
+            }
+            try {
+                visit = await prisma.oPVisit.create({
+                    data: {
+                        visitDate: new Date(visitDate),
+                        tokenNumber,
+                        patientId: validatedData.patientId,
+                        doctorId: validatedData.doctorId,
+                        visitType: validatedData.visitType || null,
+                        chiefComplaint: validatedData.chiefComplaint || null,
+                        notes: validatedData.notes || null,
+                        weight: validatedData.weight || null,
+                        height: validatedData.height || null,
+                        bloodPressure: validatedData.bloodPressure || null,
+                        saturation: validatedData.saturation || null,
+                        pulseRate: validatedData.pulseRate || null,
+                        status: 'REGISTERED',
+                        currentStation: 'BILLING',
                     },
-                },
-            },
-        });
+                    include: {
+                        patient: {
+                            select: {
+                                id: true,
+                                patientId: true,
+                                firstName: true,
+                                lastName: true,
+                                phone: true,
+                                gender: true,
+                                dateOfBirth: true,
+                            },
+                        },
+                        doctor: {
+                            select: {
+                                id: true,
+                                employeeCode: true,
+                                firstName: true,
+                                lastName: true,
+                                specialization: true,
+                            },
+                        },
+                    },
+                });
+                break;
+            } catch (createErr: any) {
+                if (createErr?.code === 'P2002' && attempt < 3) {
+                    const latest = await prisma.oPVisit.findFirst({
+                        where: {
+                            doctorId: validatedData.doctorId,
+                            visitDate: { gte: new Date(visitDate), lt: nextDay },
+                        },
+                        orderBy: { tokenNumber: 'desc' },
+                        select: { tokenNumber: true },
+                    });
+                    tokenNumber = latest ? latest.tokenNumber + 1 : tokenNumber + 1;
+                    continue;
+                }
+                throw createErr;
+            }
+        }
 
         // If this OP registration originated from a scheduled appointment, mark it checked_in
         if (body.appointmentId) {

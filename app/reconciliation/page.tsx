@@ -2,7 +2,6 @@
 import { useState, useEffect } from 'react';
 import { format, startOfMonth, endOfMonth } from 'date-fns';
 import { toast } from 'sonner';
-import * as XLSX from 'xlsx';
 import StandardHeader from '../components/StandardHeader';
 import Link from 'next/link';
 import { ArrowLeft, Download, TrendingDown, TrendingUp, DollarSign } from 'lucide-react';
@@ -31,7 +30,6 @@ export default function ReconciliationPage() {
             setReportData(cached.data);
             setSummary(cached.summary);
             setLoading(false);
-            fetchReport(false);
         } else {
             fetchReport(true);
         }
@@ -68,9 +66,10 @@ export default function ReconciliationPage() {
         return sum;
     };
 
-    const exportToExcel = () => {
+    const exportToExcel = async () => {
         if (reportData.length === 0) return;
 
+        const XLSX = await import('xlsx');
         const excelData = reportData.map(row => ({
             'Doctor Name': row.doctorName,
             'Consultation (Digital)': row.consultationDigital,

@@ -24,61 +24,75 @@ async function _hms_GET(
             return NextResponse.json({ success: false, error: 'Patient not found' }, { status: 404 });
         }
 
-        const admissions = await prisma.admission.findMany({
-            where: { patientId: patient.id },
-            orderBy: { admissionDate: 'desc' },
-            include: {
-                doctor: {
-                    select: {
-                        id: true,
-                        firstName: true,
-                        lastName: true,
-                        specialization: true,
-                        employeeCode: true
-                    }
-                },
-                bills: {
-                    select: {
-                        id: true,
-                        billNumber: true,
-                        billDate: true,
-                        totalAmount: true,
-                        advancePaid: true,
-                        balanceAmount: true,
-                        netAmount: true,
-                        paymentStatus: true,
-                        paymentMode: true
-                    }
-                },
-                dischargeSummaries: {
-                    select: {
-                        id: true,
-                        dischargeDate: true,
-                        dischargeCondition: true,
-                        finalDiagnosis: true,
-                        treatmentSummary: true,
-                        followUpInstructions: true,
-                        dischargeMedications: true
-                    }
-                },
-                _count: {
-                    select: {
-                        observations: true,
-                        diagnosticOrders: true,
-                        ipMedications: true,
-                        ipProcedures: true,
-                        nursingNotes: true,
-                        doctorNotes: true
+        const searchParams = request.nextUrl.searchParams;
+        const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
+        const limit = Math.min(Math.max(1, parseInt(searchParams.get('limit') || '50', 10) || 50), 100);
+        const skip = (page - 1) * limit;
+
+        const [admissions, totalAdmissions] = await Promise.all([
+            prisma.admission.findMany({
+                where: { patientId: patient.id },
+                orderBy: { admissionDate: 'desc' },
+                skip,
+                take: limit,
+                include: {
+                    doctor: {
+                        select: {
+                            id: true,
+                            firstName: true,
+                            lastName: true,
+                            specialization: true,
+                            employeeCode: true
+                        }
+                    },
+                    bills: {
+                        select: {
+                            id: true,
+                            billNumber: true,
+                            billDate: true,
+                            totalAmount: true,
+                            advancePaid: true,
+                            balanceAmount: true,
+                            netAmount: true,
+                            paymentStatus: true,
+                            paymentMode: true
+                        }
+                    },
+                    dischargeSummaries: {
+                        select: {
+                            id: true,
+                            dischargeDate: true,
+                            dischargeCondition: true,
+                            finalDiagnosis: true,
+                            treatmentSummary: true,
+                            followUpInstructions: true,
+                            dischargeMedications: true
+                        }
+                    },
+                    _count: {
+                        select: {
+                            observations: true,
+                            diagnosticOrders: true,
+                            ipMedications: true,
+                            ipProcedures: true,
+                            nursingNotes: true,
+                            doctorNotes: true
+                        }
                     }
                 }
-            }
-        });
+            }),
+            prisma.admission.count({ where: { patientId: patient.id } })
+        ]);
 
         // Also resolve room & ward details for roomNumbers
         const roomNumbers = [...new Set(admissions.map(a => a.roomNumber).filter(Boolean))];
         const rooms = roomNumbers.length > 0 ? await prisma.room.findMany({
             where: { roomNumber: { in: roomNumbers } },
-            include: { ward: true }
+            select: {
+                roomNumber: true,
+                roomType: true,
+                ward: { select: { wardName: true } }
+            }
         }) : [];
 
         const roomMap = new Map<string, { wardName: string; roomType: string }>();
@@ -178,9 +192,15 @@ async function _hms_GET(
             success: true,
             data: formatted,
             counts: {
-                total: formatted.length,
+                total: totalAdmissions,
                 active: activeCount,
                 discharged: dischargedCount
+            },
+            pagination: {
+                page,
+                limit,
+                total: totalAdmissions,
+                totalPages: Math.ceil(totalAdmissions / limit)
             }
         });
     } catch (error: any) {

@@ -1,4 +1,6 @@
-// In-memory cache for diagnostics orders (10-second TTL)
+import { serverCache } from '@/lib/services/server-cache.service';
+
+// Centralized L1/Redis cache for diagnostics orders (10-second TTL)
 let cacheData: any = null;
 let lastCacheTime = 0;
 const CACHE_TTL_MS = 10000;
@@ -19,4 +21,7 @@ export function setCachedDiagnostics(data: any) {
 export function invalidateDiagnosticsCache() {
     cacheData = null;
     lastCacheTime = 0;
+    serverCache.invalidatePrefix('diagnostics:');
+    serverCache.invalidatePrefix('op:');
+    serverCache.invalidatePrefix('ip:');
 }

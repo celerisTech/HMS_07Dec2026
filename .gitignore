@@ -53,21 +53,5 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
-# Prisma generated client & local engine binaries
+# Prisma generated client
 prisma/generated/
-prisma/query-engine-windows.exe
-prisma/query_engine-windows.dll.node
-
-# Runtime uploads, logs, and temp files
-uploads/
-logs/
-*.tmp
-
-# Local docs, notes, and scratch directories
-Notes/
-unslop/
-docs/
-decoded_pdf_pages.json
-HMS_NABH_6th_Edition_Gap_Analysis_Documentation.docx
-NABH_Status_Gap_Completed_vs_Pending_Analysis.md
-dev-clean.bat

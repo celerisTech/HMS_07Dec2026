@@ -4,6 +4,8 @@ export const dynamic = 'force-dynamic';
 import { prisma } from '@/lib/prisma';
 import { getSession } from '@/lib/session';
 import { ipServerCache } from '@/lib/services/ip-cache.service';
+import { getNextSequenceValue, peekNextSequenceValue } from '@/lib/services/sequence.service';
+import { getCachedInvestigationQueue, setCachedInvestigationQueue, invalidateInvestigationQueueCache } from './cache';
 
 interface DiagnosticItemSummary {
     id?: string;
@@ -33,6 +35,29 @@ interface AdmissionVisitStub {
     roomNumber?: string | null;
 }
 
+const LEAN_DOCTOR_SELECT = {
+    id: true,
+    employeeCode: true,
+    firstName: true,
+    lastName: true,
+    specialization: true,
+    consultationFee: true,
+} as const;
+
+const LEAN_PATIENT_SELECT = {
+    id: true,
+    patientId: true,
+    title: true,
+    firstName: true,
+    lastName: true,
+    phone: true,
+    gender: true,
+    age: true,
+    dateOfBirth: true,
+    address: true,
+    city: true,
+} as const;
+
 // Lean select for DiagnosticOrderItem to avoid transferring multi-megabyte Base64 attachmentUrl / result strings
 const LEAN_DIAGNOSTIC_ORDER_ITEM_SELECT = {
     id: true,
@@ -45,50 +70,31 @@ const LEAN_DIAGNOSTIC_ORDER_ITEM_SELECT = {
     updatedAt: true
 } as const;
 
-// In-memory caching for investigation queue and bill sequencing (eliminates WAN DB roundtrips)
-let cachedInvestigationQueue: { queue: any[]; nextBillNo: string } | null = null;
-let lastQueueFetchTime = 0;
-let cachedIpAllQueue: { queue: any[]; nextBillNo: string } | null = null;
-let lastIpAllQueueFetchTime = 0;
-const QUEUE_CACHE_TTL = 3000; // 3-second cache to eliminate rapid duplicate WAN hits
+// Queue cache helpers imported from ./cache
 
-function invalidateInvestigationQueueCache() {
-    cachedInvestigationQueue = null;
-    lastQueueFetchTime = 0;
-    cachedIpAllQueue = null;
-    lastIpAllQueueFetchTime = 0;
-}
-
-let cachedBillSeq = 0;
-let lastSeqFetchTime = 0;
-
-// Helper to generate a sequential bill number like 349 or INV-2026-0349
-async function generateInvestigationBillNumber(): Promise<{ displayBillNo: string; fullBillNumber: string }> {
+// Helper to generate a sequential bill number like 349 or INV-20261207-0349 (atomic sequence)
+async function generateInvestigationBillNumber(peekOnly = false): Promise<{ displayBillNo: string; fullBillNumber: string }> {
     const today = new Date();
     const dateStr = today.toISOString().split('T')[0].replace(/-/g, '');
     const prefix = `INV-${dateStr}-`;
 
-    const now = Date.now();
-    let seqNumber = 1;
-
-    if (cachedBillSeq > 0 && (now - lastSeqFetchTime < 15000)) {
-        seqNumber = ++cachedBillSeq;
-    } else {
+    const seedFn = async () => {
         const lastBill = await prisma.bill.findFirst({
+            where: { billNumber: { startsWith: prefix } },
             select: { billNumber: true },
-            orderBy: { createdAt: 'desc' }
+            orderBy: { billNumber: 'desc' }
         });
         if (lastBill?.billNumber) {
             const parts = lastBill.billNumber.split('-');
-            const lastPart = parts[parts.length - 1];
-            const num = parseInt(lastPart, 10);
-            if (!isNaN(num) && num > 0) {
-                seqNumber = num + 1;
-            }
+            const num = parseInt(parts[parts.length - 1], 10);
+            if (!isNaN(num) && num > 0) return num;
         }
-        cachedBillSeq = seqNumber;
-        lastSeqFetchTime = now;
-    }
+        return 0;
+    };
+
+    const seqNumber = peekOnly
+        ? await peekNextSequenceValue(`INV-${dateStr}`, seedFn)
+        : await getNextSequenceValue(`INV-${dateStr}`, seedFn);
 
     const padded = String(seqNumber).padStart(4, '0');
 
@@ -259,18 +265,18 @@ async function _hms_GET(request: NextRequest) {
                 },
                 include: {
                     items: true,
-                    patient: true,
+                    patient: { select: LEAN_PATIENT_SELECT },
                     opVisit: {
                         include: {
-                            doctor: true,
-                            patient: true,
+                            doctor: { select: LEAN_DOCTOR_SELECT },
+                            patient: { select: LEAN_PATIENT_SELECT },
                             paymentRequests: true
                         }
                     },
                     admission: {
                         include: {
-                            doctor: true,
-                            patient: true
+                            doctor: { select: LEAN_DOCTOR_SELECT },
+                            patient: { select: LEAN_PATIENT_SELECT }
                         }
                     }
                 },
@@ -347,8 +353,8 @@ async function _hms_GET(request: NextRequest) {
                 include: {
                     opVisit: {
                         include: {
-                            doctor: true,
-                            patient: true,
+                            doctor: { select: LEAN_DOCTOR_SELECT },
+                            patient: { select: LEAN_PATIENT_SELECT },
                             diagnosticOrders: {
                                 include: {
                                     items: {
@@ -360,8 +366,8 @@ async function _hms_GET(request: NextRequest) {
                     },
                     admission: {
                         include: {
-                            doctor: true,
-                            patient: true,
+                            doctor: { select: LEAN_DOCTOR_SELECT },
+                            patient: { select: LEAN_PATIENT_SELECT },
                             diagnosticOrders: {
                                 include: {
                                     items: {
@@ -442,8 +448,8 @@ async function _hms_GET(request: NextRequest) {
                     ]
                 },
                 include: {
-                    patient: true,
-                    doctor: true,
+                    patient: { select: LEAN_PATIENT_SELECT },
+                    doctor: { select: LEAN_DOCTOR_SELECT },
                     diagnosticOrders: {
                         where: { status: { in: ['PENDING_PAYMENT', 'PENDING', 'PARTIALLY_BILLED'] } },
                         include: {
@@ -468,8 +474,8 @@ async function _hms_GET(request: NextRequest) {
                 prisma.admission.findUnique({
                     where: { id: admissionId },
                     include: {
-                        patient: true,
-                        doctor: true,
+                        patient: { select: LEAN_PATIENT_SELECT },
+                        doctor: { select: LEAN_DOCTOR_SELECT },
                         diagnosticOrders: {
                             include: {
                                 items: {
@@ -503,7 +509,7 @@ async function _hms_GET(request: NextRequest) {
                         }
                     }
                 }),
-                generateInvestigationBillNumber()
+                generateInvestigationBillNumber(true)
             ]);
 
             if (!admission) {
@@ -684,8 +690,8 @@ async function _hms_GET(request: NextRequest) {
                 prisma.oPVisit.findUnique({
                     where: { id: visitId },
                     include: {
-                        patient: true,
-                        doctor: true,
+                        patient: { select: LEAN_PATIENT_SELECT },
+                        doctor: { select: LEAN_DOCTOR_SELECT },
                         diagnosticOrders: {
                             where: {
                                 status: { in: ['PENDING_PAYMENT', 'PENDING', 'PARTIALLY_BILLED'] }
@@ -703,7 +709,7 @@ async function _hms_GET(request: NextRequest) {
                         }
                     }
                 }),
-                generateInvestigationBillNumber()
+                generateInvestigationBillNumber(true)
             ]);
 
             if (!visit) {
@@ -807,17 +813,11 @@ async function _hms_GET(request: NextRequest) {
 
         // 4. Fetch list of all patients with active diagnostic & treatment orders in parallel (fast & resilient)
         const includeAllActiveIP = searchParams.get('includeAllActiveIP') === 'true';
-        const now = Date.now();
-        if (!includeAllActiveIP && cachedInvestigationQueue && (now - lastQueueFetchTime < QUEUE_CACHE_TTL)) {
+        const cachedQueue = getCachedInvestigationQueue(includeAllActiveIP);
+        if (cachedQueue) {
             return NextResponse.json({
                 success: true,
-                data: cachedInvestigationQueue
-            });
-        }
-        if (includeAllActiveIP && cachedIpAllQueue && (now - lastIpAllQueueFetchTime < QUEUE_CACHE_TTL)) {
-            return NextResponse.json({
-                success: true,
-                data: cachedIpAllQueue
+                data: cachedQueue
             });
         }
 
@@ -827,13 +827,13 @@ async function _hms_GET(request: NextRequest) {
                     status: { in: ['PENDING_PAYMENT', 'PENDING', 'PARTIALLY_BILLED'] }
                 },
                 include: {
-                    patient: true,
-                    doctor: true,
+                    patient: { select: LEAN_PATIENT_SELECT },
+                    doctor: { select: LEAN_DOCTOR_SELECT },
                     opVisit: true,
                     admission: {
                         include: {
-                            patient: true,
-                            doctor: true
+                            patient: { select: LEAN_PATIENT_SELECT },
+                            doctor: { select: LEAN_DOCTOR_SELECT }
                         }
                     },
                     items: {
@@ -854,14 +854,14 @@ async function _hms_GET(request: NextRequest) {
                 include: {
                     opVisit: {
                         include: {
-                            patient: true,
-                            doctor: true
+                            patient: { select: LEAN_PATIENT_SELECT },
+                            doctor: { select: LEAN_DOCTOR_SELECT }
                         }
                     },
                     admission: {
                         include: {
-                            patient: true,
-                            doctor: true
+                            patient: { select: LEAN_PATIENT_SELECT },
+                            doctor: { select: LEAN_DOCTOR_SELECT }
                         }
                     }
                 },
@@ -1034,18 +1034,12 @@ async function _hms_GET(request: NextRequest) {
             });
         }
 
-        const { displayBillNo } = await generateInvestigationBillNumber();
+        const { displayBillNo } = await generateInvestigationBillNumber(true);
         const responseData = {
             queue: Array.from(queueMap.values()),
             nextBillNo: displayBillNo
         };
-        if (includeAllActiveIP) {
-            cachedIpAllQueue = responseData;
-            lastIpAllQueueFetchTime = Date.now();
-        } else {
-            cachedInvestigationQueue = responseData;
-            lastQueueFetchTime = Date.now();
-        }
+        setCachedInvestigationQueue(includeAllActiveIP, responseData);
 
         return NextResponse.json({
             success: true,
@@ -1400,7 +1394,6 @@ async function _hms_POST(request: NextRequest) {
 
         // Invalidate in-memory caches upon new bill creation
         invalidateInvestigationQueueCache();
-        cachedBillSeq = 0;
         if (admissionId) {
             ipServerCache.invalidateAllAdmissionData(admissionId);
         }

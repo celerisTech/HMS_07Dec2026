@@ -110,8 +110,18 @@ function CashierDashboardContent() {
         const cacheKey = `cashier_${activeTab}_${status}_${date}_${startDate}_${endDate}`;
         const hasCache = !!hmsStore.get(cacheKey) || !!hmsStore.get('cashier_last_requests');
         fetchRequests(!hasCache);
-        const interval = setInterval(() => fetchRequests(false), 30000); // refresh every 30s silently
-        return () => clearInterval(interval);
+        const interval = setInterval(() => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+            fetchRequests(false);
+        }, 30000);
+        const handleVisibility = () => {
+            if (document.visibilityState === 'visible') fetchRequests(false);
+        };
+        document.addEventListener('visibilitychange', handleVisibility);
+        return () => {
+            clearInterval(interval);
+            document.removeEventListener('visibilitychange', handleVisibility);
+        };
     }, [activeTab, status, date, startDate, endDate]);
 
     // ESC key: close modals or go back to dashboard

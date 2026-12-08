@@ -2,9 +2,12 @@ import { withAuth } from '@/lib/api-auth';
 import { NextRequest, NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 import prisma from '@/lib/prisma';
-
-const analyticsCache = new Map<string, { data: any; ts: number }>();
-const CACHE_TTL = 15000; // 15s in-memory cache per date
+import { serverCache } from '@/lib/services/server-cache.service';
+import {
+    computeAndStoreDailySummary,
+    ensureDailySummaryTable,
+    reconcileDailySummary,
+} from '@/lib/services/summary-aggregator.service';
 
 async function _hms_GET(request: NextRequest) {
     try {
@@ -12,6 +15,8 @@ async function _hms_GET(request: NextRequest) {
         const dateParam = searchParams.get('date');
         const startDateParam = searchParams.get('startDate');
         const endDateParam = searchParams.get('endDate');
+        const forceFresh = searchParams.get('fresh') === 'true';
+        const reconcile = searchParams.get('reconcile') === 'true';
 
         const parseLocalDay = (val: string | null) => {
             if (!val) return null;
@@ -34,334 +39,481 @@ async function _hms_GET(request: NextRequest) {
             `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
         const startDateStr = toDateStr(targetStart);
         const endDateStr = toDateStr(endInclusive);
-        const cacheKey = `${startDateStr}_${endDateStr}`;
-        const cachedEntry = analyticsCache.get(cacheKey);
-        if (cachedEntry && Date.now() - cachedEntry.ts < CACHE_TTL) {
-            return NextResponse.json(cachedEntry.data);
+        const todayStr = toDateStr(new Date());
+        const cacheKey = `dashboard:analytics:${startDateStr}_${endDateStr}`;
+
+        if (reconcile && startDateStr === endDateStr) {
+            const reconciliation = await reconcileDailySummary(startDateStr);
+            serverCache.invalidatePrefix('dashboard:analytics:');
+            return NextResponse.json({ success: true, reconciliation });
         }
 
-        const weekAgo = new Date(targetStart);
-        weekAgo.setDate(weekAgo.getDate() - 7);
-        const monthStart = new Date(targetStart.getFullYear(), targetStart.getMonth(), 1);
+        const responsePayload = await serverCache.getOrSet(cacheKey, async () => {
+            const weekAgo = new Date(targetStart);
+            weekAgo.setDate(weekAgo.getDate() - 7);
+            const monthStart = new Date(targetStart.getFullYear(), targetStart.getMonth(), 1);
+            const isPastRange = endDateStr < todayStr;
+            const expectedDays = Math.round((targetEnd.getTime() - targetStart.getTime()) / 86_400_000);
 
-        const [
-            dayBills,
-            weekBills,
-            monthBills,
-            dayAdmissions,
-            dayDischarges,
-            totalActivePatients,
-            wards,
-            outstandingBills,
-            doctorsWithPatients,
-            dayOpVisits,
-            dayAppointments,
-            dayDiagnosticItems,
-            dayPrescriptionItems,
-            dayOpBillingItems,
-        ] = await Promise.all([
-            prisma.bill.findMany({
-                where: { createdAt: { gte: targetStart, lt: targetEnd } },
-                select: {
-                    id: true,
-                    billType: true,
-                    totalAmount: true,
-                    netAmount: true,
-                    advancePaid: true,
-                    balanceAmount: true,
-                    paymentStatus: true,
-                },
-            }),
-            prisma.bill.aggregate({
-                where: { createdAt: { gte: weekAgo, lt: targetEnd } },
-                _sum: { totalAmount: true },
-            }),
-            prisma.bill.aggregate({
-                where: { createdAt: { gte: monthStart, lt: targetEnd } },
-                _sum: { totalAmount: true },
-            }),
-            prisma.admission.count({
-                where: { admissionDate: { gte: targetStart, lt: targetEnd } },
-            }),
-            prisma.admission.count({
-                where: { status: 'discharged', dischargeDate: { gte: targetStart, lt: targetEnd } },
-            }),
-            prisma.patient.count(),
-            prisma.ward.findMany({
-                include: { rooms: { include: { beds: true } } },
-            }),
-            prisma.bill.aggregate({
-                where: { paymentStatus: { in: ['pending', 'partial'] } },
-                _sum: { balanceAmount: true },
-            }),
-            prisma.admission.groupBy({
-                by: ['doctorId'],
-                where: { doctorId: { not: null }, status: 'admitted' },
-                _count: { id: true },
-                orderBy: { _count: { id: 'desc' } },
-                take: 5,
-            }),
-            prisma.oPVisit.findMany({
-                where: { visitDate: { gte: targetStart, lt: targetEnd } },
-                select: {
-                    id: true,
-                    visitType: true,
-                    doctorId: true,
-                },
-            }).catch(() => []),
-            Promise.all([
-                prisma.$queryRawUnsafe<Array<{ id: string; status: string }>>(
-                    `SELECT id, status FROM hospital_appointments WHERE DATE(appointmentDate) BETWEEN DATE(?) AND DATE(?)`,
-                    startDateStr,
-                    endDateStr
-                ).catch(() => []),
-                prisma.appointment.findMany({
-                    where: { appointmentDate: { gte: targetStart, lt: targetEnd } },
-                    select: { id: true, status: true },
-                }).catch(() => []),
-            ]).then(([hospitalAppts, legacyAppts]) => {
-                const seen = new Set<string>();
-                const merged: Array<{ id: string; status: string }> = [];
-                for (const a of [...hospitalAppts, ...legacyAppts]) {
-                    if (a?.id && !seen.has(a.id)) {
-                        seen.add(a.id);
-                        merged.push(a);
+            // Check if pre-aggregated summary table covers a closed historical range
+            let preAggregated: any = null;
+            if (isPastRange && !forceFresh) {
+                try {
+                    await ensureDailySummaryTable();
+                    if (expectedDays === 1) {
+                        const existingRows = await prisma.$queryRaw<Array<any>>`
+                            SELECT * FROM hms_daily_summary WHERE summary_date = ${startDateStr} LIMIT 1
+                        `;
+                        if (existingRows[0]) {
+                            preAggregated = { ...existingRows[0], dayCount: 1 };
+                        } else {
+                            // Incremental compute + store for historical day so next queries are <5ms
+                            const computed = await computeAndStoreDailySummary(startDateStr);
+                            preAggregated = {
+                                dayCount: 1,
+                                op_visits_total: computed.opVisitsTotal,
+                                op_visits_new: computed.opVisitsNew,
+                                op_visits_returning: computed.opVisitsReturning,
+                                ip_admissions: computed.ipAdmissions,
+                                ip_discharges: computed.ipDischarges,
+                                bills_op_count: computed.billsOpCount,
+                                bills_ip_count: computed.billsIpCount,
+                                bills_pending_count: computed.billsPendingCount,
+                                billed_amount: computed.billedAmount,
+                                paid_income: computed.paidIncome,
+                                pending_amount: computed.pendingAmount,
+                                op_income: computed.opIncome,
+                                ip_income: computed.ipIncome,
+                                lab_income: computed.labIncome,
+                                lab_total: computed.labTotal,
+                                lab_completed: computed.labCompleted,
+                                lab_pending: computed.labPending,
+                                lab_cancelled: computed.labCancelled,
+                                appt_scheduled: computed.apptScheduled,
+                                appt_checked_in: computed.apptCheckedIn,
+                                appt_completed: computed.apptCompleted,
+                                appt_cancelled: computed.apptCancelled,
+                            };
+                        }
+                    } else if (expectedDays > 1 && expectedDays <= 366) {
+                        const aggRows = await prisma.$queryRaw<Array<any>>`
+                            SELECT
+                                COUNT(*) AS dayCount,
+                                COALESCE(SUM(op_visits_total), 0) AS op_visits_total,
+                                COALESCE(SUM(op_visits_new), 0) AS op_visits_new,
+                                COALESCE(SUM(op_visits_returning), 0) AS op_visits_returning,
+                                COALESCE(SUM(ip_admissions), 0) AS ip_admissions,
+                                COALESCE(SUM(ip_discharges), 0) AS ip_discharges,
+                                COALESCE(SUM(bills_op_count), 0) AS bills_op_count,
+                                COALESCE(SUM(bills_ip_count), 0) AS bills_ip_count,
+                                COALESCE(SUM(bills_pending_count), 0) AS bills_pending_count,
+                                COALESCE(SUM(billed_amount), 0) AS billed_amount,
+                                COALESCE(SUM(paid_income), 0) AS paid_income,
+                                COALESCE(SUM(pending_amount), 0) AS pending_amount,
+                                COALESCE(SUM(op_income), 0) AS op_income,
+                                COALESCE(SUM(ip_income), 0) AS ip_income,
+                                COALESCE(SUM(lab_income), 0) AS lab_income,
+                                COALESCE(SUM(lab_total), 0) AS lab_total,
+                                COALESCE(SUM(lab_completed), 0) AS lab_completed,
+                                COALESCE(SUM(lab_pending), 0) AS lab_pending,
+                                COALESCE(SUM(lab_cancelled), 0) AS lab_cancelled,
+                                COALESCE(SUM(appt_scheduled), 0) AS appt_scheduled,
+                                COALESCE(SUM(appt_checked_in), 0) AS appt_checked_in,
+                                COALESCE(SUM(appt_completed), 0) AS appt_completed,
+                                COALESCE(SUM(appt_cancelled), 0) AS appt_cancelled
+                            FROM hms_daily_summary
+                            WHERE summary_date >= ${startDateStr} AND summary_date <= ${endDateStr}
+                        `;
+                        if (Number(aggRows[0]?.dayCount || 0) === expectedDays) {
+                            preAggregated = aggRows[0];
+                        }
+                    }
+                } catch {
+                    preAggregated = null;
+                }
+            }
+
+            // Always run lightweight SQL aggregates (no raw multi-thousand row hydration in Node.js)
+            const [
+                weekBills,
+                monthBills,
+                totalActivePatients,
+                wards,
+                outstandingBills,
+                doctorsWithPatients,
+                topConsultantRows,
+                topTestRows,
+                labCatRows,
+                topMedRows,
+                // Fallback live-range aggregates (skipped when preAggregated covers range)
+                billSummaryRows,
+                opVisitStats,
+                opBillingAgg,
+                labStatusRows,
+                dayAdmissions,
+                dayDischarges,
+                apptGroupRows,
+            ] = await Promise.all([
+                prisma.bill.aggregate({
+                    where: { createdAt: { gte: weekAgo, lt: targetEnd } },
+                    _sum: { totalAmount: true },
+                }),
+                prisma.bill.aggregate({
+                    where: { createdAt: { gte: monthStart, lt: targetEnd } },
+                    _sum: { totalAmount: true },
+                }),
+                prisma.patient.count(),
+                prisma.ward.findMany({
+                    select: {
+                        id: true,
+                        wardName: true,
+                        wardType: true,
+                        rooms: {
+                            select: {
+                                beds: { select: { status: true } },
+                            },
+                        },
+                    },
+                }),
+                prisma.bill.aggregate({
+                    where: { paymentStatus: { in: ['pending', 'partial'] } },
+                    _sum: { balanceAmount: true },
+                }),
+                prisma.admission.groupBy({
+                    by: ['doctorId'],
+                    where: { doctorId: { not: null }, status: 'admitted' },
+                    _count: { id: true },
+                    orderBy: { _count: { id: 'desc' } },
+                    take: 5,
+                }),
+                prisma.$queryRaw<Array<{ doctorId: string; cnt: bigint | number }>>`
+                    SELECT doctorId, COUNT(*) AS cnt
+                    FROM op_visits
+                    WHERE visitDate >= ${targetStart} AND visitDate < ${targetEnd} AND doctorId IS NOT NULL
+                    GROUP BY doctorId
+                    ORDER BY cnt DESC
+                    LIMIT 5
+                `.catch(() => []),
+                prisma.$queryRaw<Array<{ name: string; cnt: bigint | number }>>`
+                    SELECT COALESCE(NULLIF(NULLIF(bodyPart, 'N/A'), 'General'), scanType) AS name, COUNT(*) AS cnt
+                    FROM diagnostic_order_items
+                    WHERE createdAt >= ${targetStart} AND createdAt < ${targetEnd}
+                    GROUP BY name
+                    HAVING name IS NOT NULL AND name <> ''
+                    ORDER BY cnt DESC
+                    LIMIT 5
+                `.catch(() => []),
+                prisma.$queryRaw<Array<{ name: string; cnt: bigint | number }>>`
+                    SELECT COALESCE(NULLIF(TRIM(scanType), ''), 'General Lab') AS name, COUNT(*) AS cnt
+                    FROM diagnostic_order_items
+                    WHERE createdAt >= ${targetStart} AND createdAt < ${targetEnd}
+                    GROUP BY name
+                    ORDER BY cnt DESC
+                    LIMIT 6
+                `.catch(() => []),
+                prisma.$queryRaw<Array<{ name: string; cnt: bigint | number }>>`
+                    SELECT TRIM(medicineName) AS name, COUNT(*) AS cnt
+                    FROM op_prescription_items
+                    WHERE createdAt >= ${targetStart} AND createdAt < ${targetEnd} AND medicineName IS NOT NULL AND TRIM(medicineName) <> ''
+                    GROUP BY name
+                    ORDER BY cnt DESC
+                    LIMIT 5
+                `.catch(() => []),
+
+                // Live transactional aggregates (only when not served from hms_daily_summary)
+                preAggregated
+                    ? Promise.resolve([])
+                    : prisma.$queryRaw<Array<any>>`
+                        SELECT
+                            billType,
+                            paymentStatus,
+                            COUNT(*) AS cnt,
+                            COALESCE(SUM(totalAmount), 0) AS totalSum,
+                            COALESCE(SUM(netAmount), 0) AS netSum,
+                            COALESCE(SUM(advancePaid), 0) AS advSum,
+                            COALESCE(SUM(balanceAmount), 0) AS balSum
+                        FROM bills
+                        WHERE createdAt >= ${targetStart} AND createdAt < ${targetEnd}
+                        GROUP BY billType, paymentStatus
+                    `.catch(() => []),
+                preAggregated
+                    ? Promise.resolve([])
+                    : prisma.$queryRaw<Array<any>>`
+                        SELECT
+                            COUNT(*) AS totalVisits,
+                            COALESCE(SUM(CASE WHEN UPPER(COALESCE(visitType, 'NEW')) IN ('NEW', 'WALKIN', 'EMERGENCY') THEN 1 ELSE 0 END), 0) AS newVisits
+                        FROM op_visits
+                        WHERE visitDate >= ${targetStart} AND visitDate < ${targetEnd}
+                    `.catch(() => []),
+                preAggregated
+                    ? Promise.resolve({ _sum: { amount: 0 } })
+                    : prisma.oPBillingItem.aggregate({
+                        where: { createdAt: { gte: targetStart, lt: targetEnd } },
+                        _sum: { amount: true },
+                    }).catch(() => ({ _sum: { amount: 0 } })),
+                preAggregated
+                    ? Promise.resolve([])
+                    : prisma.$queryRaw<Array<any>>`
+                        SELECT
+                            UPPER(COALESCE(status, 'PENDING')) AS st,
+                            COUNT(*) AS cnt,
+                            COALESCE(SUM(cost), 0) AS totalCost
+                        FROM diagnostic_order_items
+                        WHERE createdAt >= ${targetStart} AND createdAt < ${targetEnd}
+                        GROUP BY UPPER(COALESCE(status, 'PENDING'))
+                    `.catch(() => []),
+                preAggregated
+                    ? Promise.resolve(Number(preAggregated.ip_admissions || 0))
+                    : prisma.admission.count({ where: { admissionDate: { gte: targetStart, lt: targetEnd } } }),
+                preAggregated
+                    ? Promise.resolve(Number(preAggregated.ip_discharges || 0))
+                    : prisma.admission.count({ where: { status: 'discharged', dischargeDate: { gte: targetStart, lt: targetEnd } } }),
+                preAggregated
+                    ? Promise.resolve([])
+                    : prisma.$queryRawUnsafe<Array<{ status: string; cnt: bigint | number }>>(
+                        `SELECT status, COUNT(*) AS cnt FROM (
+                            SELECT id, status FROM hospital_appointments WHERE appointmentDate >= DATE(?) AND appointmentDate < DATE_ADD(DATE(?), INTERVAL 1 DAY)
+                            UNION
+                            SELECT id, status FROM appointments WHERE appointmentDate >= ? AND appointmentDate < ?
+                        ) merged_appts GROUP BY status`,
+                        startDateStr,
+                        endDateStr,
+                        targetStart,
+                        targetEnd
+                    ).catch(() =>
+                        prisma.$queryRaw<Array<{ status: string; cnt: bigint | number }>>`
+                            SELECT status, COUNT(*) AS cnt FROM appointments
+                            WHERE appointmentDate >= ${targetStart} AND appointmentDate < ${targetEnd}
+                            GROUP BY status
+                        `.catch(() => [])
+                    ),
+            ]);
+
+            // Bed occupancy (small master table)
+            const allBeds = wards.flatMap(ward => ward.rooms.flatMap(room => room.beds));
+            const totalBeds = allBeds.length;
+            const occupiedBeds = allBeds.filter(bed => bed.status === 'OCCUPIED').length;
+            const availableBedsCount = allBeds.filter(bed => bed.status === 'AVAILABLE').length;
+            const occupancyRate = totalBeds > 0 ? Math.round((occupiedBeds / totalBeds) * 100) : 0;
+
+            const outstandingAmount = Number(outstandingBills._sum.balanceAmount || 0);
+
+            // Fetch employee metadata for top admitted doctors + top OP consultants in one lookup
+            const admittedDocIds = doctorsWithPatients.map(d => d.doctorId!).filter(Boolean);
+            const consultantIds = topConsultantRows.map(r => r.doctorId).filter(Boolean);
+            const combinedDocIds = [...new Set([...admittedDocIds, ...consultantIds])];
+            const employeeRows = combinedDocIds.length > 0
+                ? await prisma.employee.findMany({
+                    where: { id: { in: combinedDocIds } },
+                    select: { id: true, firstName: true, lastName: true, specialization: true },
+                })
+                : [];
+            const empMap = new Map(employeeRows.map(e => [e.id, e]));
+
+            const topDoctors = doctorsWithPatients
+                .map(doc => {
+                    const doctor = empMap.get(doc.doctorId!);
+                    return doctor ? { ...doctor, patientCount: doc._count.id } : null;
+                })
+                .filter(Boolean);
+
+            const topConsultants = topConsultantRows.map(r => {
+                const doc = empMap.get(r.doctorId);
+                return {
+                    name: doc ? `Dr. ${doc.firstName} ${doc.lastName || ''}`.trim() : 'Consultant',
+                    count: Number(r.cnt || 0),
+                };
+            });
+
+            // Ward stats
+            const wardStats = wards.map(ward => {
+                const wardBeds = ward.rooms.flatMap(room => room.beds);
+                const wardOccupied = wardBeds.filter(bed => bed.status === 'OCCUPIED').length;
+                return {
+                    id: ward.id,
+                    name: ward.wardName,
+                    type: ward.wardType,
+                    totalBeds: wardBeds.length,
+                    occupiedBeds: wardOccupied,
+                    occupancyRate: wardBeds.length > 0 ? Math.round((wardOccupied / wardBeds.length) * 100) : 0,
+                };
+            });
+
+            // Compute metrics either from preAggregated summary or SQL aggregate rows
+            let newPatients = 0;
+            let returningPatients = 0;
+            let opVisitsTotal = 0;
+            let totalIncome = 0;
+            let totalBilled = 0;
+            let totalPending = 0;
+            let opIncome = 0;
+            let ipIncome = 0;
+            let labIncome = 0;
+            let opBillsCount = 0;
+            let ipBillsCount = 0;
+            let billsPendingCount = 0;
+            let labTotal = 0;
+            let labCompletedCount = 0;
+            let labPendingCount = 0;
+            let labCancelledCount = 0;
+            const apptStats = { scheduled: 0, checkedIn: 0, completed: 0, cancelled: 0 };
+
+            if (preAggregated) {
+                opVisitsTotal = Number(preAggregated.op_visits_total || 0);
+                newPatients = Number(preAggregated.op_visits_new || 0);
+                returningPatients = Number(preAggregated.op_visits_returning || 0);
+                totalIncome = Number(preAggregated.paid_income || 0);
+                totalBilled = Number(preAggregated.billed_amount || 0);
+                totalPending = Number(preAggregated.pending_amount || 0);
+                opIncome = Number(preAggregated.op_income || 0);
+                ipIncome = Number(preAggregated.ip_income || 0);
+                labIncome = Number(preAggregated.lab_income || 0);
+                opBillsCount = Number(preAggregated.bills_op_count || 0);
+                ipBillsCount = Number(preAggregated.bills_ip_count || 0);
+                billsPendingCount = Number(preAggregated.bills_pending_count || 0);
+                labTotal = Number(preAggregated.lab_total || 0);
+                labCompletedCount = Number(preAggregated.lab_completed || 0);
+                labPendingCount = Number(preAggregated.lab_pending || 0);
+                labCancelledCount = Number(preAggregated.lab_cancelled || 0);
+                apptStats.scheduled = Number(preAggregated.appt_scheduled || 0);
+                apptStats.checkedIn = Number(preAggregated.appt_checked_in || 0);
+                apptStats.completed = Number(preAggregated.appt_completed || 0);
+                apptStats.cancelled = Number(preAggregated.appt_cancelled || 0);
+            } else {
+                opVisitsTotal = Number(opVisitStats[0]?.totalVisits || 0);
+                newPatients = Number(opVisitStats[0]?.newVisits || 0);
+                returningPatients = Math.max(0, opVisitsTotal - newPatients);
+
+                let billsBilled = 0;
+                let billsPaid = 0;
+                let billsPending = 0;
+                let opBillsPaid = 0;
+                let ipBillsPaid = 0;
+
+                for (const r of billSummaryRows) {
+                    const cnt = Number(r.cnt || 0);
+                    const tot = Number(r.totalSum || 0);
+                    const net = Number(r.netSum || 0);
+                    const adv = Number(r.advSum || 0);
+                    const bal = Number(r.balSum || 0);
+                    const st = String(r.paymentStatus || '').toLowerCase();
+                    const bt = String(r.billType || '').toUpperCase();
+
+                    billsBilled += tot;
+                    const paidRow = st === 'paid' ? (net || tot) : adv;
+                    billsPaid += paidRow;
+                    billsPending += bal;
+
+                    if (bt === 'OP') {
+                        opBillsCount += cnt;
+                        opBillsPaid += paidRow;
+                    } else if (bt === 'IP') {
+                        ipBillsCount += cnt;
+                        ipBillsPaid += paidRow;
+                    }
+                    if (st === 'pending' || st === 'partial') {
+                        billsPendingCount += cnt;
                     }
                 }
-                return merged;
-            }),
-            prisma.diagnosticOrderItem.findMany({
-                where: { createdAt: { gte: targetStart, lt: targetEnd } },
-                select: { id: true, scanType: true, bodyPart: true, cost: true, status: true },
-            }).catch(() => []),
-            prisma.oPPrescriptionItem.findMany({
-                where: { createdAt: { gte: targetStart, lt: targetEnd } },
-                select: { id: true, medicineName: true },
-            }).catch(() => []),
-            prisma.oPBillingItem.findMany({
-                where: { createdAt: { gte: targetStart, lt: targetEnd } },
-                select: { id: true, amount: true },
-            }).catch(() => []),
-        ]);
 
-        // Bed occupancy
-        const allBeds = wards.flatMap(ward => ward.rooms.flatMap(room => room.beds));
-        const totalBeds = allBeds.length;
-        const occupiedBeds = allBeds.filter(bed => bed.status === 'OCCUPIED').length;
-        const availableBedsCount = allBeds.filter(bed => bed.status === 'AVAILABLE').length;
-        const occupancyRate = totalBeds > 0 ? Math.round((occupiedBeds / totalBeds) * 100) : 0;
+                const opItemsPaid = Number(opBillingAgg?._sum?.amount || 0);
+                totalIncome = Math.round(billsPaid + opItemsPaid);
+                totalBilled = Math.round(billsBilled + opItemsPaid);
+                totalPending = Math.round(billsPending);
+                opIncome = Math.round(opBillsPaid + opItemsPaid);
+                ipIncome = Math.round(ipBillsPaid);
 
-        const outstandingAmount = Number(outstandingBills._sum.balanceAmount || 0);
+                let labCostSum = 0;
+                for (const r of labStatusRows) {
+                    const st = String(r.st || 'PENDING').toUpperCase();
+                    const cnt = Number(r.cnt || 0);
+                    labTotal += cnt;
+                    if (st === 'COMPLETED') labCompletedCount += cnt;
+                    else if (st === 'CANCELLED') labCancelledCount += cnt;
+                    else labPendingCount += cnt;
 
-        // Top admitted doctors
-        const doctorIds = doctorsWithPatients.map(doc => doc.doctorId!);
-        const doctors = doctorIds.length > 0
-            ? await prisma.employee.findMany({
-                where: { id: { in: doctorIds } },
-                select: { id: true, firstName: true, lastName: true, specialization: true },
-            })
-            : [];
-        const topDoctors = doctorsWithPatients
-            .map(doc => {
-                const doctor = doctors.find(d => d.id === doc.doctorId);
-                return doctor ? { ...doctor, patientCount: doc._count.id } : null;
-            })
-            .filter(Boolean);
+                    if (st !== 'CANCELLED') {
+                        labCostSum += Number(r.totalCost || 0);
+                    }
+                }
+                labIncome = Math.round(labCostSum);
 
-        // Ward stats
-        const wardStats = wards.map(ward => {
-            const wardBeds = ward.rooms.flatMap(room => room.beds);
-            const wardOccupied = wardBeds.filter(bed => bed.status === 'OCCUPIED').length;
+                for (const a of apptGroupRows) {
+                    const st = String(a.status || '').toLowerCase();
+                    const cnt = Number(a.cnt || 0);
+                    if (st === 'cancelled' || st === 'no_show') apptStats.cancelled += cnt;
+                    else if (st === 'completed') apptStats.completed += cnt;
+                    else if (st === 'checked_in' || st === 'with_doctor') apptStats.checkedIn += cnt;
+                    else apptStats.scheduled += cnt;
+                }
+            }
+
+            const topTests = topTestRows.map(r => ({ name: r.name, count: Number(r.cnt || 0) }));
+            const labByCategory = labCatRows.map(r => ({ name: r.name, count: Number(r.cnt || 0) }));
+            const topMedicines = topMedRows.map(r => ({ name: r.name, count: Number(r.cnt || 0) }));
+
             return {
-                id: ward.id,
-                name: ward.wardName,
-                type: ward.wardType,
-                totalBeds: wardBeds.length,
-                occupiedBeds: wardOccupied,
-                occupancyRate: wardBeds.length > 0 ? Math.round((wardOccupied / wardBeds.length) * 100) : 0,
+                date: cacheKey,
+                revenue: {
+                    today: totalBilled,
+                    week: Number(weekBills._sum.totalAmount || 0),
+                    month: Number(monthBills._sum.totalAmount || 0),
+                },
+                patientFlow: {
+                    activePatients: totalActivePatients,
+                    todayAdmissions: dayAdmissions,
+                    todayDischarges: dayDischarges,
+                },
+                occupancy: {
+                    totalBeds,
+                    occupiedBeds,
+                    availableBeds: availableBedsCount,
+                    occupancyRate,
+                },
+                financial: {
+                    outstandingAmount,
+                },
+                kpis: {
+                    newPatients,
+                    returningPatients,
+                    income: totalIncome,
+                    billedAmount: totalBilled,
+                    pendingAmount: totalPending,
+                },
+                topConsultants,
+                topTests,
+                topMedicines,
+                appointmentStats: apptStats,
+                ipStats: {
+                    admitted: dayAdmissions,
+                    discharged: dayDischarges,
+                    occupiedBeds,
+                    availableBeds: availableBedsCount,
+                },
+                incomeByType: {
+                    op: opIncome,
+                    ip: ipIncome,
+                    labs: labIncome,
+                },
+                billCounts: {
+                    opBills: opBillsCount + (opVisitsTotal > 0 && opBillsCount === 0 ? opVisitsTotal : 0),
+                    ipBills: ipBillsCount,
+                    labOrders: labTotal,
+                    pending: billsPendingCount,
+                    completed: labCompletedCount,
+                    cancelled: apptStats.cancelled + labCancelledCount,
+                },
+                labStats: {
+                    total: labTotal,
+                    pending: labPendingCount,
+                    completed: labCompletedCount,
+                    cancelled: labCancelledCount,
+                },
+                labByCategory,
+                topDoctors,
+                wardStats,
             };
-        });
-
-        // KPIs for selected date
-        const newPatients = dayOpVisits.filter(v => {
-            const vt = String(v.visitType || 'NEW').toUpperCase();
-            return vt === 'NEW' || vt === 'WALKIN' || vt === 'EMERGENCY';
-        }).length;
-        const returningPatients = dayOpVisits.length - newPatients;
-
-        const opBillsList = dayBills.filter(b => b.billType === 'OP');
-        const ipBillsList = dayBills.filter(b => b.billType === 'IP');
-
-        const billsBilled = dayBills.reduce((s, b) => s + Number(b.totalAmount || 0), 0);
-        const billsPaid = dayBills.reduce((s, b) => {
-            if (b.paymentStatus === 'paid') return s + Number(b.netAmount || b.totalAmount || 0);
-            return s + Number(b.advancePaid || 0);
-        }, 0);
-        const billsPending = dayBills.reduce((s, b) => s + Number(b.balanceAmount || 0), 0);
-
-        const opItemsBilled = dayOpBillingItems.reduce((s, it) => s + Number(it.amount || 0), 0);
-        const opItemsPaid = opItemsBilled;
-
-        const totalIncome = Math.round(billsPaid + opItemsPaid);
-        const totalBilled = Math.round(billsBilled + opItemsBilled);
-        const totalPending = Math.round(billsPending);
-
-        // Top 5 Consultants (OP visits on selected date)
-        const consultantIdCounts = new Map<string, number>();
-        dayOpVisits.forEach(v => {
-            if (!v.doctorId) return;
-            consultantIdCounts.set(v.doctorId, (consultantIdCounts.get(v.doctorId) || 0) + 1);
-        });
-        const topConsultantIds = Array.from(consultantIdCounts.keys());
-        const consultantEmployees = topConsultantIds.length > 0
-            ? await prisma.employee.findMany({
-                where: { id: { in: topConsultantIds } },
-                select: { id: true, firstName: true, lastName: true },
-            })
-            : [];
-        const consultantEmpMap = new Map(
-            consultantEmployees.map(e => [e.id, `Dr. ${e.firstName} ${e.lastName || ''}`.trim()])
-        );
-        const topConsultants = Array.from(consultantIdCounts.entries())
-            .map(([id, count]) => ({ name: consultantEmpMap.get(id) || 'Consultant', count }))
-            .sort((a, b) => b.count - a.count)
-            .slice(0, 5);
-
-        // Top 5 Tests (DiagnosticOrderItem on selected date)
-        const testCounts = new Map<string, number>();
-        dayDiagnosticItems.forEach(item => {
-            const label = item.bodyPart && item.bodyPart !== 'N/A' && item.bodyPart !== 'General'
-                ? item.bodyPart
-                : item.scanType;
-            if (!label) return;
-            testCounts.set(label, (testCounts.get(label) || 0) + 1);
-        });
-        const topTests = Array.from(testCounts.entries())
-            .map(([name, count]) => ({ name, count }))
-            .sort((a, b) => b.count - a.count)
-            .slice(0, 5);
-
-        const labCatCounts = new Map<string, number>();
-        dayDiagnosticItems.forEach(item => {
-            const cat = (item.scanType || 'General Lab').trim();
-            labCatCounts.set(cat, (labCatCounts.get(cat) || 0) + 1);
-        });
-        const labByCategory = Array.from(labCatCounts.entries())
-            .map(([name, count]) => ({ name, count }))
-            .sort((a, b) => b.count - a.count)
-            .slice(0, 6);
-
-        const labCompletedCount = dayDiagnosticItems.filter(i => String(i.status || '').toUpperCase() === 'COMPLETED').length;
-        const labCancelledCount = dayDiagnosticItems.filter(i => String(i.status || '').toUpperCase() === 'CANCELLED').length;
-        const labPendingCount = dayDiagnosticItems.filter(i => {
-            const s = String(i.status || '').toUpperCase();
-            return s !== 'COMPLETED' && s !== 'CANCELLED';
-        }).length;
-
-        // Top 5 Medicines (OPPrescriptionItem on selected date)
-        const medCounts = new Map<string, number>();
-        dayPrescriptionItems.forEach(item => {
-            const name = (item.medicineName || '').trim();
-            if (!name) return;
-            medCounts.set(name, (medCounts.get(name) || 0) + 1);
-        });
-        const topMedicines = Array.from(medCounts.entries())
-            .map(([name, count]) => ({ name, count }))
-            .sort((a, b) => b.count - a.count)
-            .slice(0, 5);
-
-        // Appointments breakdown
-        const apptStats = {
-            scheduled: 0,
-            checkedIn: 0,
-            completed: 0,
-            cancelled: 0,
-        };
-        dayAppointments.forEach(a => {
-            const st = (a.status || '').toLowerCase();
-            if (st === 'cancelled' || st === 'no_show') apptStats.cancelled++;
-            else if (st === 'completed') apptStats.completed++;
-            else if (st === 'checked_in' || st === 'with_doctor') apptStats.checkedIn++;
-            else apptStats.scheduled++;
-        });
-
-        // Income by Type
-        const opIncome = Math.round(
-            opBillsList.reduce((s, b) => s + (b.paymentStatus === 'paid' ? Number(b.netAmount || b.totalAmount || 0) : Number(b.advancePaid || 0)), 0) +
-            opItemsPaid
-        );
-        const ipIncome = Math.round(
-            ipBillsList.reduce((s, b) => s + (b.paymentStatus === 'paid' ? Number(b.netAmount || b.totalAmount || 0) : Number(b.advancePaid || 0)), 0)
-        );
-        const labIncome = Math.round(
-            dayDiagnosticItems
-                .filter(i => i.status !== 'CANCELLED')
-                .reduce((s, i) => s + Number(i.cost || 0), 0)
-        );
-
-        const responsePayload = {
-            date: cacheKey,
-            revenue: {
-                today: totalBilled,
-                week: Number(weekBills._sum.totalAmount || 0),
-                month: Number(monthBills._sum.totalAmount || 0),
-            },
-            patientFlow: {
-                activePatients: totalActivePatients,
-                todayAdmissions: dayAdmissions,
-                todayDischarges: dayDischarges,
-            },
-            occupancy: {
-                totalBeds,
-                occupiedBeds,
-                availableBeds: availableBedsCount,
-                occupancyRate,
-            },
-            financial: {
-                outstandingAmount,
-            },
-            kpis: {
-                newPatients,
-                returningPatients,
-                income: totalIncome,
-                billedAmount: totalBilled,
-                pendingAmount: totalPending,
-            },
-            topConsultants,
-            topTests,
-            topMedicines,
-            appointmentStats: apptStats,
-            ipStats: {
-                admitted: dayAdmissions,
-                discharged: dayDischarges,
-                occupiedBeds,
-                availableBeds: availableBedsCount,
-            },
-            incomeByType: {
-                op: opIncome,
-                ip: ipIncome,
-                labs: labIncome,
-            },
-            billCounts: {
-                opBills: opBillsList.length + (dayOpVisits.length > 0 && opBillsList.length === 0 ? dayOpVisits.length : 0),
-                ipBills: ipBillsList.length,
-                labOrders: dayDiagnosticItems.length,
-                pending: dayBills.filter(b => b.paymentStatus === 'pending' || b.paymentStatus === 'partial').length,
-                completed: dayDiagnosticItems.filter(i => i.status === 'COMPLETED').length,
-                cancelled: apptStats.cancelled + dayDiagnosticItems.filter(i => i.status === 'CANCELLED').length,
-            },
-            labStats: {
-                total: dayDiagnosticItems.length,
-                pending: labPendingCount,
-                completed: labCompletedCount,
-                cancelled: labCancelledCount,
-            },
-            labByCategory,
-            topDoctors,
-            wardStats,
-        };
-
-        analyticsCache.set(cacheKey, { data: responsePayload, ts: Date.now() });
+        }, { freshTtlMs: 30_000, staleTtlMs: 300_000, forceFresh });
 
         return NextResponse.json(responsePayload);
     } catch (error: any) {

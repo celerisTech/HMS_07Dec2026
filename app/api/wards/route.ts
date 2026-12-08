@@ -2,14 +2,10 @@ import { withAuth } from '@/lib/api-auth';
 import { NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 import prisma from '@/lib/prisma';
-
-let cachedWards: any = null;
-let lastWardsFetch = 0;
-const WARDS_TTL = 30000; // 30s cache
+import { serverCache } from '@/lib/services/server-cache.service';
 
 function invalidateWardsCache() {
-  cachedWards = null;
-  lastWardsFetch = 0;
+  serverCache.invalidatePrefix('wards:');
 }
 
 async function _hms_GET(request: Request) {
@@ -17,48 +13,48 @@ async function _hms_GET(request: Request) {
     const { searchParams } = new URL(request.url);
     const forceFresh = searchParams.get('fresh') === 'true';
 
-    if (!forceFresh && cachedWards && Date.now() - lastWardsFetch < WARDS_TTL) {
-      return NextResponse.json(cachedWards);
-    }
-
-    const [wards, chargeRows] = await Promise.all([
-      prisma.ward.findMany({
-        include: {
-          rooms: {
+    const enrichedWards = await serverCache.getOrSet(
+      'wards:all',
+      async () => {
+        const [wards, chargeRows] = await Promise.all([
+          prisma.ward.findMany({
             include: {
-              beds: {
+              rooms: {
                 include: {
-                  assets: true
+                  beds: {
+                    include: {
+                      assets: true
+                    }
+                  }
                 }
               }
+            },
+            orderBy: {
+              createdAt: 'desc'
             }
+          }),
+          prisma.$queryRawUnsafe(
+            `SELECT settingValue FROM hospital_settings WHERE settingKey = 'ward_charges_master' LIMIT 1`
+          ).catch(() => [] as any[])
+        ]);
+
+        let wardChargesMap: Record<string, { dailyNursingCharge?: number; dailyBioMedicalCharge?: number }> = {};
+        try {
+          if (Array.isArray(chargeRows) && chargeRows.length > 0 && chargeRows[0]?.settingValue) {
+            const raw = chargeRows[0].settingValue;
+            wardChargesMap = typeof raw === 'string' ? JSON.parse(raw) : raw;
           }
-        },
-        orderBy: {
-          createdAt: 'desc'
-        }
-      }),
-      prisma.$queryRawUnsafe(
-        `SELECT settingValue FROM hospital_settings WHERE settingKey = 'ward_charges_master' LIMIT 1`
-      ).catch(() => [] as any[])
-    ]);
+        } catch {}
 
-    let wardChargesMap: Record<string, { dailyNursingCharge?: number; dailyBioMedicalCharge?: number }> = {};
-    try {
-      if (Array.isArray(chargeRows) && chargeRows.length > 0 && chargeRows[0]?.settingValue) {
-        const raw = chargeRows[0].settingValue;
-        wardChargesMap = typeof raw === 'string' ? JSON.parse(raw) : raw;
-      }
-    } catch {}
-
-    const enrichedWards = wards.map((w: any) => ({
-      ...w,
-      dailyNursingCharge: wardChargesMap[w.id]?.dailyNursingCharge ?? 0,
-      dailyBioMedicalCharge: wardChargesMap[w.id]?.dailyBioMedicalCharge ?? 0,
-    }));
-
-    cachedWards = enrichedWards;
-    lastWardsFetch = Date.now();
+        const result = wards.map((w: any) => ({
+          ...w,
+          dailyNursingCharge: wardChargesMap[w.id]?.dailyNursingCharge ?? 0,
+          dailyBioMedicalCharge: wardChargesMap[w.id]?.dailyBioMedicalCharge ?? 0,
+        }));
+        return result;
+      },
+      { freshTtlMs: 60_000, staleTtlMs: 300_000, forceFresh }
+    );
 
     return NextResponse.json(enrichedWards);
   } catch (error) {

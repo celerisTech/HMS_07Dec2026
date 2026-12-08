@@ -1,9 +1,9 @@
-import { withAuth } from '@/lib/api-auth';
+import { withAuth, AuthenticatedRequest } from '@/lib/api-auth';
 import { NextRequest, NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 import { prisma } from '@/lib/prisma';
 import { format } from 'date-fns';
-import { getSession } from '@/lib/session';
+// session handled by withAuth
 
 async function _hms_DELETE(request: NextRequest) {
     try {
@@ -130,7 +130,7 @@ async function _hms_PUT(request: NextRequest) {
         const now = new Date();
 
         // Get current user session
-        const session = await getSession();
+        const session = (request as AuthenticatedRequest).user;
         const userId = session?.id || null;
 
         for (const item of items) {
@@ -197,7 +197,7 @@ async function _hms_GET(request: NextRequest) {
         }
 
         // Get current user session for filtering
-        const session = await getSession();
+        const session = (request as AuthenticatedRequest).user;
         const isDoctor = session?.role === 'DOCTOR';
         const userId = session?.id;
 

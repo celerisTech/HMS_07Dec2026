@@ -4,14 +4,12 @@ export const dynamic = 'force-dynamic';
 import { prisma } from '@/lib/prisma';
 import { EmployeeType, EmploymentStatus, DayOfWeek } from 'prisma-client-custom';
 import { hash } from 'bcryptjs';
-
-let cachedActiveDoctors: any = null;
-let lastActiveDoctorsFetch = 0;
-const DOCTORS_TTL = 30000; // 30s cache
+import { getNextSequenceValue } from '@/lib/services/sequence.service';
+import { serverCache } from '@/lib/services/server-cache.service';
 
 function invalidateActiveDoctorsCache() {
-    cachedActiveDoctors = null;
-    lastActiveDoctorsFetch = 0;
+    serverCache.invalidatePrefix('doctors:');
+    serverCache.invalidatePrefix('employees:');
 }
 
 async function _hms_GET(request: NextRequest) {
@@ -20,14 +18,56 @@ async function _hms_GET(request: NextRequest) {
         const search = searchParams.get('search') || '';
         const type = searchParams.get('type') as EmployeeType | null;
         const status = searchParams.get('status') as EmploymentStatus | null;
-        const page = parseInt(searchParams.get('page') || '1');
-        const limit = parseInt(searchParams.get('limit') || '10');
+        const page = Math.max(1, parseInt(searchParams.get('page') || '1') || 1);
+        const limit = Math.min(200, Math.max(1, parseInt(searchParams.get('limit') || '10') || 10));
         const forceFresh = searchParams.get('fresh') === 'true';
+        const includePhoto = searchParams.get('includePhoto') !== 'false';
 
-        // High-frequency optimization: Cache active doctors dropdown list
+        // High-frequency optimization: Cache active doctors dropdown list in L1+Redis (without LongText photoUrl)
         const isDefaultDoctorsQuery = !search && type === 'DOCTOR' && status === 'ACTIVE' && page === 1 && limit >= 50;
-        if (!forceFresh && isDefaultDoctorsQuery && cachedActiveDoctors && Date.now() - lastActiveDoctorsFetch < DOCTORS_TTL) {
-            return NextResponse.json(cachedActiveDoctors);
+        if (isDefaultDoctorsQuery) {
+            const payload = await serverCache.getOrSet(
+                `doctors:dropdown:limit_${limit}`,
+                async () => {
+                    const [employees, total] = await Promise.all([
+                        prisma.employee.findMany({
+                            where: { employeeType: 'DOCTOR', employmentStatus: 'ACTIVE' },
+                            skip: 0,
+                            take: limit,
+                            orderBy: { createdAt: 'desc' },
+                            select: {
+                                id: true,
+                                employeeCode: true,
+                                firstName: true,
+                                lastName: true,
+                                employeeType: true,
+                                specialization: true,
+                                qualification: true,
+                                licenseNumber: true,
+                                phone: true,
+                                email: true,
+                                employmentStatus: true,
+                                consultationFee: true,
+                                dateOfJoining: true,
+                                _count: { select: { availability: true } },
+                            },
+                        }),
+                        prisma.employee.count({ where: { employeeType: 'DOCTOR', employmentStatus: 'ACTIVE' } }),
+                    ]);
+                    return {
+                        success: true,
+                        data: employees,
+                        pagination: {
+                            total,
+                            page: 1,
+                            limit,
+                            totalPages: Math.ceil(total / limit),
+                        },
+                    };
+                },
+                { freshTtlMs: 60_000, staleTtlMs: 300_000, forceFresh }
+            );
+            return NextResponse.json(payload);
         }
         const skip = (page - 1) * limit;
 
@@ -36,11 +76,11 @@ async function _hms_GET(request: NextRequest) {
         // Search filter
         if (search) {
             where.OR = [
-                { employeeCode: { contains: search, mode: 'insensitive' } },
-                { firstName: { contains: search, mode: 'insensitive' } },
-                { lastName: { contains: search, mode: 'insensitive' } },
-                { phone: { contains: search, mode: 'insensitive' } },
-                { email: { contains: search, mode: 'insensitive' } },
+                { employeeCode: { contains: search } },
+                { firstName: { contains: search } },
+                { lastName: { contains: search } },
+                { phone: { contains: search } },
+                { email: { contains: search } },
             ];
         }
 
@@ -53,6 +93,8 @@ async function _hms_GET(request: NextRequest) {
         if (status) {
             where.employmentStatus = status;
         }
+
+        const shouldIncludePhoto = includePhoto && !isDefaultDoctorsQuery;
 
         const [employees, total] = await Promise.all([
             prisma.employee.findMany({
@@ -72,7 +114,7 @@ async function _hms_GET(request: NextRequest) {
                     phone: true,
                     email: true,
                     employmentStatus: true,
-                    photoUrl: true,
+                    ...(shouldIncludePhoto ? { photoUrl: true } : {}),
                     consultationFee: true,
                     dateOfJoining: true,
                     _count: {
@@ -95,11 +137,6 @@ async function _hms_GET(request: NextRequest) {
                 totalPages: Math.ceil(total / limit),
             },
         };
-
-        if (isDefaultDoctorsQuery) {
-            cachedActiveDoctors = responsePayload;
-            lastActiveDoctorsFetch = Date.now();
-        }
 
         return NextResponse.json(responsePayload);
     } catch (error: any) {
@@ -127,21 +164,18 @@ async function _hms_POST(request: NextRequest) {
     try {
         const body = await request.json();
 
-        // Auto-generate employee code if not provided
+        // Auto-generate employee code if not provided (atomic sequence)
         let employeeCode = body.employeeCode;
         if (!employeeCode || employeeCode.trim() === '') {
-            const lastEmployee = await prisma.employee.findFirst({
-                orderBy: { createdAt: 'desc' },
-                select: { employeeCode: true },
+            const nextNumber = await getNextSequenceValue('EMP', async () => {
+                const lastEmployee = await prisma.employee.findFirst({
+                    where: { employeeCode: { startsWith: 'EMP' } },
+                    orderBy: { employeeCode: 'desc' },
+                    select: { employeeCode: true },
+                });
+                const lastNumber = lastEmployee?.employeeCode ? parseInt(lastEmployee.employeeCode.replace('EMP', ''), 10) : 0;
+                return !isNaN(lastNumber) ? lastNumber : 0;
             });
-
-            let nextNumber = 1;
-            if (lastEmployee?.employeeCode) {
-                const lastNumber = parseInt(lastEmployee.employeeCode.replace('EMP', ''), 10);
-                if (!isNaN(lastNumber)) {
-                    nextNumber = lastNumber + 1;
-                }
-            }
             employeeCode = `EMP${String(nextNumber).padStart(6, '0')}`;
         }
 
@@ -187,7 +221,7 @@ async function _hms_POST(request: NextRequest) {
             try {
                 user = await tx.user.create({
                     data: {
-                        username: employeeCode.toLowerCase(), // Default username is employee code
+                        username: employeeCode.toLowerCase(),
                         password: hashedPassword,
                         fullName: `${capitalizeWords(body.firstName)} ${capitalizeWords(body.lastName)}`.trim(),
                         phone: body.phone.trim(),
@@ -215,7 +249,7 @@ async function _hms_POST(request: NextRequest) {
             try {
                 employee = await tx.employee.create({
                     data: {
-                        id: user.id, // Linking by sharing the same ID
+                        id: user.id,
                         employeeCode,
                         firstName: capitalizeWords(body.firstName) as string,
                         lastName: capitalizeWords(body.lastName) as string,
@@ -286,6 +320,8 @@ async function _hms_POST(request: NextRequest) {
             return { employee, user };
         });
 
+        invalidateActiveDoctorsCache();
+
         return NextResponse.json({
             success: true,
             data: result.employee,
@@ -294,7 +330,6 @@ async function _hms_POST(request: NextRequest) {
     } catch (error: any) {
         console.error('Error creating employee:', error);
 
-        // Handle unique constraint violation
         if (error?.code === 'P2002') {
             return NextResponse.json(
                 { success: false, error: 'Employee code already exists' },

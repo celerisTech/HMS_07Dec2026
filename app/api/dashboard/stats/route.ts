@@ -1,245 +1,207 @@
 import { withAuth } from '@/lib/api-auth';
-//app\api\dashboard\stats\route.ts
 import { NextRequest, NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 import { prisma } from '@/lib/prisma';
-
-let cachedStats: any = null;
-let lastStatsTime = 0;
-const STATS_TTL = 15000; // 15s in-memory cache
+import { serverCache } from '@/lib/services/server-cache.service';
 
 async function _hms_GET(request: NextRequest) {
     try {
         const forceFresh = request.nextUrl.searchParams.get('fresh') === 'true';
-        if (!forceFresh && cachedStats && Date.now() - lastStatsTime < STATS_TTL) {
-            return NextResponse.json(cachedStats);
-        }
-        // Get today's date range
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        const tomorrow = new Date(today);
-        tomorrow.setDate(tomorrow.getDate() + 1);
 
-        // Get 24 hours ago for recent activity
-        const yesterday = new Date();
-        yesterday.setHours(yesterday.getHours() - 24);
+        const responsePayload = await serverCache.getOrSet(
+            'dashboard:stats',
+            async () => {
+                const today = new Date();
+                today.setHours(0, 0, 0, 0);
+                const tomorrow = new Date(today);
+                tomorrow.setDate(tomorrow.getDate() + 1);
 
-        // Parallel queries for better performance
-        const [
-            todayPatientsCount,
-            activeDoctorsCount,
-            todayOPVisitsCount,
-            pendingOPBillsCount,
-            pendingIPBillsCount,
-            recentPatients,
-            recentOPVisits,
-            pendingConsultations,
-            emergencyCases,
-            activeDoctors
-        ] = await Promise.all([
-            // 1. Today's new patient registrations
-            prisma.patient.count({
-                where: {
-                    createdAt: {
-                        gte: today,
-                        lt: tomorrow
-                    }
-                }
-            }),
+                const yesterday = new Date();
+                yesterday.setHours(yesterday.getHours() - 24);
 
-            // 2. Active doctors count
-            prisma.employee.count({
-                where: {
-                    employeeType: 'DOCTOR',
-                    employmentStatus: 'ACTIVE'
-                }
-            }),
-
-            // 3. Today's OP visits
-            prisma.oPVisit.count({
-                where: {
-                    visitDate: {
-                        gte: today,
-                        lt: tomorrow
-                    }
-                }
-            }),
-
-            // 4. Pending OP bills
-            prisma.bill.count({
-                where: {
-                    billType: 'OP',
-                    paymentStatus: {
-                        not: 'paid'
-                    }
-                }
-            }),
-
-            // 5. Pending IP bills
-            prisma.bill.count({
-                where: {
-                    billType: 'IP',
-                    paymentStatus: {
-                        not: 'paid'
-                    }
-                }
-            }),
-
-            // 6. Recent patients (last 24 hours) for activity feed
-            prisma.patient.findMany({
-                where: {
-                    createdAt: {
-                        gte: yesterday
-                    }
-                },
-                orderBy: {
-                    createdAt: 'desc'
-                },
-                take: 10,
-                select: {
-                    firstName: true,
-                    lastName: true,
-                    createdAt: true
-                }
-            }),
-
-            // 7. Recent OP visits (last 24 hours)
-            prisma.oPVisit.findMany({
-                where: {
-                    visitDate: {
-                        gte: yesterday
-                    }
-                },
-                orderBy: {
-                    visitDate: 'desc'
-                },
-                take: 10,
-                include: {
-                    patient: {
+                const [
+                    todayPatientsCount,
+                    activeDoctorsCount,
+                    todayOPVisitsCount,
+                    pendingOPBillsCount,
+                    pendingIPBillsCount,
+                    recentPatients,
+                    recentOPVisits,
+                    pendingConsultations,
+                    emergencyCases,
+                    activeDoctors
+                ] = await Promise.all([
+                    prisma.patient.count({
+                        where: {
+                            createdAt: {
+                                gte: today,
+                                lt: tomorrow
+                            }
+                        }
+                    }),
+                    prisma.employee.count({
+                        where: {
+                            employeeType: 'DOCTOR',
+                            employmentStatus: 'ACTIVE'
+                        }
+                    }),
+                    prisma.oPVisit.count({
+                        where: {
+                            visitDate: {
+                                gte: today,
+                                lt: tomorrow
+                            }
+                        }
+                    }),
+                    prisma.bill.count({
+                        where: {
+                            billType: 'OP',
+                            paymentStatus: { in: ['pending', 'partial', 'PENDING', 'PARTIAL'] }
+                        }
+                    }),
+                    prisma.bill.count({
+                        where: {
+                            billType: 'IP',
+                            paymentStatus: { in: ['pending', 'partial', 'PENDING', 'PARTIAL'] }
+                        }
+                    }),
+                    prisma.patient.findMany({
+                        where: {
+                            createdAt: {
+                                gte: yesterday
+                            }
+                        },
+                        orderBy: {
+                            createdAt: 'desc'
+                        },
+                        take: 10,
                         select: {
                             firstName: true,
-                            lastName: true
+                            lastName: true,
+                            createdAt: true
                         }
+                    }),
+                    prisma.oPVisit.findMany({
+                        where: {
+                            visitDate: {
+                                gte: yesterday
+                            }
+                        },
+                        orderBy: {
+                            visitDate: 'desc'
+                        },
+                        take: 10,
+                        select: {
+                            visitDate: true,
+                            patient: {
+                                select: {
+                                    firstName: true,
+                                    lastName: true
+                                }
+                            }
+                        }
+                    }),
+                    prisma.oPVisit.count({
+                        where: {
+                            visitDate: { gte: today, lt: tomorrow },
+                            status: 'REGISTERED'
+                        }
+                    }),
+                    prisma.oPVisit.count({
+                        where: {
+                            visitDate: { gte: today, lt: tomorrow },
+                            visitType: 'EMERGENCY'
+                        }
+                    }),
+                    prisma.employee.findMany({
+                        where: {
+                            employeeType: 'DOCTOR',
+                            employmentStatus: 'ACTIVE',
+                            availability: { some: {} }
+                        },
+                        take: 4,
+                        select: {
+                            firstName: true,
+                            lastName: true,
+                            specialization: true
+                        }
+                    })
+                ]);
+
+                const todayActivity = [
+                    {
+                        type: 'patients',
+                        count: todayPatientsCount,
+                        description: `new patient${todayPatientsCount !== 1 ? 's' : ''} registered`
+                    },
+                    {
+                        type: 'consultations',
+                        count: pendingConsultations,
+                        description: 'pending OP consultations'
+                    },
+                    {
+                        type: 'emergency',
+                        count: emergencyCases,
+                        description: `emergency case${emergencyCases !== 1 ? 's' : ''} admitted`
                     }
-                }
-            }),
+                ];
 
-            // 8. Pending consultations count (REGISTERED)
-            prisma.oPVisit.count({
-                where: {
-                    visitDate: { gte: today, lt: tomorrow },
-                    status: 'REGISTERED'
-                }
-            }),
+                const upcomingAppointments = activeDoctors
+                    .slice(0, 4)
+                    .map((doctor: { firstName: string; lastName: string; specialization: string | null }, index: number) => {
+                        const doctorName = `Dr. ${doctor.firstName} ${doctor.lastName}`;
+                        const baseHour = 10 + index;
+                        const time = `${baseHour}:${index % 2 === 0 ? '00' : '30'} AM`;
 
-            // 9. Emergency cases count
-            prisma.oPVisit.count({
-                where: {
-                    visitDate: { gte: today, lt: tomorrow },
-                    visitType: 'EMERGENCY'
-                }
-            }),
+                        return {
+                            doctorName,
+                            time,
+                            specialty: doctor.specialization || 'General Medicine'
+                        };
+                    });
 
-            // 10. Get active doctors
-            prisma.employee.findMany({
-                where: {
-                    employeeType: 'DOCTOR',
-                    employmentStatus: 'ACTIVE'
-                },
-                take: 5,
-                select: {
-                    firstName: true,
-                    lastName: true,
-                    specialization: true,
-                    availability: true
-                }
-            })
-        ]);
+                const recentActivity: Array<{
+                    type: string;
+                    description: string;
+                    timestamp: Date;
+                }> = [];
 
-        // counts are now already fetched from DB
+                recentPatients.forEach((patient: { firstName: string; lastName: string; createdAt: Date }) => {
+                    recentActivity.push({
+                        type: 'patient',
+                        description: `New patient ${patient.firstName} ${patient.lastName} registered`,
+                        timestamp: patient.createdAt
+                    });
+                });
 
-        // Build today's activity
-        const todayActivity = [
-            {
-                type: 'patients',
-                count: todayPatientsCount,
-                description: `new patient${todayPatientsCount !== 1 ? 's' : ''} registered`
-            },
-            {
-                type: 'consultations',
-                count: pendingConsultations,
-                description: 'pending OP consultations'
-            },
-            {
-                type: 'emergency',
-                count: emergencyCases,
-                description: `emergency case${emergencyCases !== 1 ? 's' : ''} admitted`
-            }
-        ];
+                recentOPVisits.forEach((visit: { patient: { firstName: string; lastName: string } | null; visitDate: Date }) => {
+                    if (visit.patient) {
+                        recentActivity.push({
+                            type: 'visit',
+                            description: `OP visit for ${visit.patient.firstName} ${visit.patient.lastName}`,
+                            timestamp: visit.visitDate
+                        });
+                    }
+                });
 
-        // Build upcoming appointments from doctor availability
-        const upcomingAppointments = activeDoctors
-            .filter((doctor: { availability: any[] }) => doctor.availability && doctor.availability.length > 0)
-            .slice(0, 4)
-            .map((doctor: { firstName: string; lastName: string; specialization: string | null }, index: number) => {
-                const doctorName = `Dr. ${doctor.firstName} ${doctor.lastName}`;
-                // Generate sample times (in real app, would come from actual appointment bookings)
-                const baseHour = 10 + index;
-                const time = `${baseHour}:${index % 2 === 0 ? '00' : '30'} AM`;
+                recentActivity.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+                const topRecentActivity = recentActivity.slice(0, 5);
 
                 return {
-                    doctorName,
-                    time,
-                    specialty: doctor.specialization || 'General Medicine'
+                    success: true,
+                    data: {
+                        todayPatients: todayPatientsCount,
+                        doctorsOnDuty: activeDoctorsCount,
+                        todayOPVisits: todayOPVisitsCount,
+                        pendingBills: pendingOPBillsCount + pendingIPBillsCount,
+                        todayActivity,
+                        upcomingAppointments,
+                        recentActivity: topRecentActivity
+                    }
                 };
-            });
-
-        // Build recent activity feed
-        const recentActivity: Array<{
-            type: string;
-            description: string;
-            timestamp: Date;
-        }> = [];
-
-        // Add recent patients to activity
-        recentPatients.forEach((patient: { firstName: string; lastName: string; createdAt: Date }) => {
-            recentActivity.push({
-                type: 'patient',
-                description: `New patient ${patient.firstName} ${patient.lastName} registered`,
-                timestamp: patient.createdAt
-            });
-        });
-
-        // Add recent OP visits to activity
-        recentOPVisits.forEach((visit: { patient: { firstName: string; lastName: string } | null; visitDate: Date }) => {
-            if (visit.patient) {
-                recentActivity.push({
-                    type: 'visit',
-                    description: `OP visit for ${visit.patient.firstName} ${visit.patient.lastName}`,
-                    timestamp: visit.visitDate
-                });
-            }
-        });
-
-        // Sort by timestamp and take top 5
-        recentActivity.sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
-        const topRecentActivity = recentActivity.slice(0, 5);
-
-        const responsePayload = {
-            success: true,
-            data: {
-                todayPatients: todayPatientsCount,
-                doctorsOnDuty: activeDoctorsCount,
-                todayOPVisits: todayOPVisitsCount,
-                pendingBills: pendingOPBillsCount + pendingIPBillsCount,
-                todayActivity,
-                upcomingAppointments,
-                recentActivity: topRecentActivity
-            }
-        };
-
-        cachedStats = responsePayload;
-        lastStatsTime = Date.now();
+            },
+            { freshTtlMs: 20_000, staleTtlMs: 120_000, forceFresh }
+        );
 
         return NextResponse.json(responsePayload);
     } catch (error: any) {

@@ -54,26 +54,47 @@ export function extractLastOpPrescriptions(admission: any): any[] {
   return result;
 }
 
+const ON_EXAM_BOOL_KEYS = [
+  'conscious', 'drowsy', 'oriented', 'disoriented',
+  'febrile', 'afebrile', 'pallor', 'icterus',
+  'cyanosis', 'clubbing', 'lymphadenopathy', 'edema'
+] as const;
+
+function parseOpNotesObject(notes: any): any {
+  if (!notes) return {};
+  try {
+    if (typeof notes === 'string' && notes.trim().startsWith('{')) {
+      return JSON.parse(notes);
+    }
+    if (typeof notes === 'object') {
+      return notes;
+    }
+  } catch {}
+  return {};
+}
+
 export function extractLastOpClinicalData(admission: any): Record<string, any> {
-  const opVisit = Array.isArray(admission?.patient?.opVisits) && admission.patient.opVisits.length > 0
-    ? admission.patient.opVisits[0]
-    : null;
+  const opVisits: any[] = Array.isArray(admission?.patient?.opVisits) ? admission.patient.opVisits : [];
 
-  let notesData: any = {};
-  if (opVisit?.notes) {
-    try {
-      if (typeof opVisit.notes === 'string' && opVisit.notes.trim().startsWith('{')) {
-        notesData = JSON.parse(opVisit.notes);
-      } else if (typeof opVisit.notes === 'object') {
-        notesData = opVisit.notes;
-      }
-    } catch {}
-  }
+  // Prefer the most recent OP visit that actually has saved ON EXAMINATION / clinical notes
+  const examVisit = opVisits.find((v) => {
+    const n = parseOpNotesObject(v?.notes);
+    const ex = n.examination || {};
+    return ON_EXAM_BOOL_KEYS.some((k) => ex[k] === true) || Boolean(ex.hydration);
+  }) || opVisits[0] || null;
 
-  const ex = notesData.examination || {};
-  const vt = notesData.vitals || {};
+  const opVisit = opVisits[0] || examVisit || null;
+  const notesData = parseOpNotesObject(opVisit?.notes);
+  const examNotesData = examVisit ? parseOpNotesObject(examVisit.notes) : notesData;
+
+  const ex = (examNotesData.examination && (
+    ON_EXAM_BOOL_KEYS.some((k) => examNotesData.examination[k] === true) || examNotesData.examination.hydration
+  ))
+    ? examNotesData.examination
+    : (notesData.examination || {});
+  const vt = notesData.vitals || examNotesData.vitals || {};
   const customVt = vt.customVitals || vt || {};
-  const sx = notesData.systemicExam || {};
+  const sx = notesData.systemicExam || examNotesData.systemicExam || {};
   const cns = sx.cns || {};
   const hasSavedCns = Boolean(
     sx.cns && (

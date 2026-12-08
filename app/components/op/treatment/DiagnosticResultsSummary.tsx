@@ -158,34 +158,19 @@ export default function DiagnosticResultsSummary({
                                         </div>
                                     </td>
                                     <td className="py-2.5 px-3">
-                                        {/* Parameters */}
-                                        {parsed?.parameters && Array.isArray(parsed.parameters) && parsed.parameters.length > 0 ? (
-                                            <div className="space-y-1">
-                                                <div className="flex flex-wrap gap-x-2 gap-y-1">
-                                                    {parsed.parameters.map((p: any, pIdx: number) => (
-                                                        <span key={pIdx} className="inline-flex items-center text-[11px] bg-slate-100 text-slate-800 px-2 py-0.5 rounded border border-slate-200">
-                                                            <span className="font-semibold text-slate-700 mr-1">{p.name}:</span>
-                                                            <span className="font-bold text-slate-900">{p.value} {p.unit || ''}</span>
-                                                        </span>
-                                                    ))}
-                                                </div>
-                                                {(parsed?.impression || parsed?.findings) && (
-                                                    <p className="text-[11px] text-slate-600 italic mt-0.5 line-clamp-2">
-                                                        {parsed?.impression || parsed?.findings}
-                                                    </p>
-                                                )}
-                                            </div>
-                                        ) : isCancelled ? (
+                                        {isCancelled ? (
                                             <span className="text-[11px] text-amber-800 italic">
-                                                {parsed?.impression || parsed?.findings || item.result || 'Cancelled during billing'}
+                                                Cancelled during billing
                                             </span>
                                         ) : isInProgress ? (
                                             <span className="text-[11px] text-blue-700 italic">
                                                 Processing in Lab / Diagnostic Dept...
                                             </span>
-                                        ) : (parsed?.impression || parsed?.findings || item.result) ? (
-                                            <span className="text-[11px] text-slate-700">
-                                                {parsed?.impression || parsed?.findings || item.result}
+                                        ) : (isCompleted || item.result) ? (
+                                            <span className="text-[11px] font-medium text-emerald-700">
+                                                {parsed?.parameters && Array.isArray(parsed.parameters) && parsed.parameters.length > 0
+                                                    ? `Report Ready (${parsed.parameters.length} parameters) — Click Open to view`
+                                                    : 'Report Ready — Click Open to view'}
                                             </span>
                                         ) : (
                                             <span className="text-[11px] text-slate-400 italic">

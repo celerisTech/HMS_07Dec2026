@@ -48,11 +48,11 @@ async function _hms_GET(request: NextRequest) {
     const params: any[] = [];
 
     if (startDate && endDate) {
-      conditions.push('DATE(a.appointmentDate) BETWEEN DATE(?) AND DATE(?)');
+      conditions.push('a.appointmentDate >= DATE(?) AND a.appointmentDate < DATE_ADD(DATE(?), INTERVAL 1 DAY)');
       params.push(startDate, endDate);
     } else if (date) {
-      conditions.push('DATE(a.appointmentDate) = DATE(?)');
-      params.push(date);
+      conditions.push('a.appointmentDate >= DATE(?) AND a.appointmentDate < DATE_ADD(DATE(?), INTERVAL 1 DAY)');
+      params.push(date, date);
     }
 
     if (doctorId && doctorId !== 'ALL') {
@@ -195,9 +195,10 @@ async function _hms_POST(request: NextRequest) {
     if (!anySlot) {
       const conflicts: any[] = await prisma.$queryRawUnsafe(
         `SELECT id, visitorName FROM hospital_appointments
-         WHERE doctorId = ? AND DATE(appointmentDate) = DATE(?) AND appointmentTime = ? AND status = 'scheduled'
+         WHERE doctorId = ? AND appointmentDate >= DATE(?) AND appointmentDate < DATE_ADD(DATE(?), INTERVAL 1 DAY) AND appointmentTime = ? AND status = 'scheduled'
          LIMIT 1`,
         doctorId,
+        appointmentDate,
         appointmentDate,
         appointmentTime
       );

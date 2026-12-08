@@ -11,10 +11,7 @@ const nextConfig = {
         unoptimized: true,
     },
     experimental: {
-        outputFileTracingIncludes: {
-            '/api/**/*': ['./node_modules/prisma-client-custom/**/*'],
-            '/**/*': ['./node_modules/prisma-client-custom/**/*'],
-        },
+        optimizePackageImports: ['lucide-react', 'date-fns'],
     },
     transpilePackages: ['sonner'],
     webpack: (config, { isServer, webpack }) => {

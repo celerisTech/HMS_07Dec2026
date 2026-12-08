@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/prisma';
+import { serverCache } from '@/lib/services/server-cache.service';
 
 export interface BillingLedgerSyncInput {
     patientId: string;
@@ -31,15 +32,15 @@ export async function syncPatientToBillingLedger(patient: BillingLedgerSyncInput
         const pincode = patient.pincode?.trim() || null;
         const contactPerson = patient.emergencyContactName?.trim() || fullName;
 
-        // Fetch company's business_id (239 for Saraswathi Hospital)
+        // Fetch cached company business_id (239 for Saraswathi Hospital)
         let businessId = 239;
         try {
-            const bizRow: any[] = await prisma.$queryRawUnsafe(
-                `SELECT business_id FROM billing_companies WHERE is_default = 1 OR is_active = 1 ORDER BY id ASC LIMIT 1`
-            );
-            if (bizRow && bizRow.length > 0 && bizRow[0].business_id) {
-                businessId = Number(bizRow[0].business_id);
-            }
+            businessId = await serverCache.getOrSet('billing:default_business_id', async () => {
+                const bizRow: any[] = await prisma.$queryRawUnsafe(
+                    `SELECT business_id FROM billing_companies WHERE is_default = 1 OR is_active = 1 ORDER BY id ASC LIMIT 1`
+                );
+                return (bizRow && bizRow.length > 0 && bizRow[0].business_id) ? Number(bizRow[0].business_id) : 239;
+            }, { freshTtlMs: 300_000, staleTtlMs: 900_000 });
         } catch (_) {}
 
         // Check if ledger already exists for this patientId (ledger_code)

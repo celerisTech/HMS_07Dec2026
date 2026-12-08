@@ -56,6 +56,7 @@ interface ApiResponse<T> {
 
 interface PaginatedResponse<T> {
     success: boolean;
+    cancelled?: boolean;
     data: T[];
     pagination: {
         total: number;
@@ -84,6 +85,8 @@ export const opVisitService = {
         status?: string;
         station?: string;
         includeUnpaid?: boolean;
+        fresh?: boolean;
+        signal?: AbortSignal;
     }): Promise<PaginatedResponse<OPVisit>> {
         try {
             // Build query params
@@ -99,17 +102,27 @@ export const opVisitService = {
             if (params.startDate) queryParams.append('startDate', params.startDate);
             if (params.endDate) queryParams.append('endDate', params.endDate);
             if (params.includeUnpaid) queryParams.append('includeUnpaid', 'true');
+            if (params.fresh) queryParams.append('fresh', 'true');
 
             const queryString = queryParams.toString();
             const endpoint = queryString ? `/op/visits?${queryString}` : '/op/visits';
 
-            const response = await apiClient.get<PaginatedResponse<OPVisit>>(endpoint);
-
-            console.log('[OP Visit Service] Full response:', response);
+            const response = await apiClient.get<PaginatedResponse<OPVisit>>(
+                endpoint,
+                params.signal ? { signal: params.signal } : undefined
+            );
 
             // apiClient.get returns the parsed JSON directly
             return response;
         } catch (error: any) {
+            if (error?.name === 'AbortError' || params.signal?.aborted) {
+                return {
+                    success: false,
+                    cancelled: true,
+                    data: [],
+                    pagination: { total: 0, page: 1, limit: 10, totalPages: 0 },
+                };
+            }
             console.error('Failed to fetch OP visits:', error);
 
             return {
@@ -128,9 +141,10 @@ export const opVisitService = {
     /**
      * Get OP visit by ID
      */
-    async getVisitById(id: string): Promise<OPVisit | null> {
+    async getVisitById(id: string, options?: { fresh?: boolean }): Promise<OPVisit | null> {
         try {
-            const response = await apiClient.get<ApiResponse<OPVisit>>(`/op/visits/${id}`);
+            const url = options?.fresh ? `/op/visits/${id}?fresh=true` : `/op/visits/${id}`;
+            const response = await apiClient.get<ApiResponse<OPVisit>>(url);
             return response.data || null;
         } catch (error: any) {
             console.error(`Failed to fetch OP visit ${id}:`, error);

@@ -98,11 +98,20 @@ export default function PatientFlowDashboard() {
     let interval: any;
     
     if (isToday) {
-      interval = setInterval(() => fetchFlowData(true), 30000); // Auto-refresh every 30s
+      interval = setInterval(() => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        fetchFlowData(true);
+      }, 30000);
     }
-    
+
+    const handleVisibility = () => {
+      if (isToday && document.visibilityState === 'visible') fetchFlowData(true);
+    };
+    if (isToday) document.addEventListener('visibilitychange', handleVisibility);
+
     return () => {
       if (interval) clearInterval(interval);
+      if (isToday) document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [selectedDate]);
 

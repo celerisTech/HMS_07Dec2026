@@ -4,6 +4,7 @@ import { enforceRateLimit } from '@/lib/rate-limiter';
 import { hasModulePermission } from '@/lib/permissions';
 import { getPermissionsForRole } from '@/lib/role-permissions-store';
 import { writeAudit } from '@/lib/services/audit.service';
+import { invalidateCacheForApiPath } from '@/lib/services/server-cache.service';
 
 export type AllowedAccess = string[] | '*';
 
@@ -154,6 +155,10 @@ export function withAuth(
         }
 
         const response = await handler(req, ctx);
+
+        if (isWrite && (!response || typeof response.status !== 'number' || response.status < 400)) {
+            invalidateCacheForApiPath(pathname);
+        }
 
         if (shouldAutoAudit && (!response || typeof response.status !== 'number' || response.status < 400)) {
             const action = method === 'POST' ? 'CREATE' : method === 'DELETE' ? 'DELETE' : 'UPDATE';

@@ -2,12 +2,15 @@ import { withAuth } from '@/lib/api-auth';
 import { NextResponse } from "next/server";
 export const dynamic = 'force-dynamic';
 import { prisma } from "@/lib/prisma";
+import { serverCache } from "@/lib/services/server-cache.service";
 
 async function _hms_GET() {
   try {
-    const departments = await prisma.department.findMany({
-      orderBy: { name: "asc" },
-    });
+    const departments = await serverCache.getOrSet(
+      'master:departments:all',
+      () => prisma.department.findMany({ orderBy: { name: "asc" } }),
+      { freshTtlMs: 300_000, staleTtlMs: 900_000 }
+    );
     return NextResponse.json(departments);
   } catch (error: any) {
     console.error("Error fetching departments:", error);

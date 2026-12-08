@@ -1,11 +1,11 @@
 import { withAuth } from '@/lib/api-auth';
 import { NextResponse } from "next/server";
-import { PrismaClient } from "prisma-client-custom";
+import prisma from "@/lib/prisma";
 import { z } from "zod";
 import { getSession } from "@/lib/session";
 import { syncSupplierToBillingLedger } from "@/lib/services/billing-ledger.service";
 
-const prisma = new PrismaClient();
+// Using shared prisma singleton from @/lib/prisma
 
 const supplierSchema = z.object({
   name: z.string().min(1, "Supplier name is required").regex(/^[a-zA-Z\s\-]+$/, "Name can only contain letters, spaces, and hyphens"),
