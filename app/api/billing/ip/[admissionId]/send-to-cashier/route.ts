@@ -1,6 +1,8 @@
 import { withAuth } from '@/lib/api-auth';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { getServerHospitalTimezone } from '@/lib/services/hospital-time.service';
+import { getHospitalDayRange, getHospitalTodayYMD } from '@/lib/utils/time';
 
 // POST /api/billing/ip/[admissionId]/send-to-cashier
 // Creates a CashierPaymentRequest using the already-calculated total from the frontend.
@@ -41,9 +43,11 @@ async function _hms_POST(
         }
 
         // Generate request number (same convention as the existing cashier API)
-        const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+        const hospitalTz = await getServerHospitalTimezone();
+        const dateStr = getHospitalTodayYMD(hospitalTz).replace(/-/g, '');
+        const startOfDay = getHospitalDayRange(new Date(), hospitalTz).start;
         const countToday = await prisma.cashierPaymentRequest.count({
-            where: { createdAt: { gte: new Date(new Date().setHours(0, 0, 0, 0)) } }
+            where: { createdAt: { gte: startOfDay } }
         });
         const randomStr = Math.random().toString(36).substring(2, 6).toUpperCase();
         const requestNumber = `REQ-${dateStr}-${(countToday + 1).toString().padStart(3, '0')}-${randomStr}`;

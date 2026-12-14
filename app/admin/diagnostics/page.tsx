@@ -653,7 +653,7 @@ export default function DiagnosticsPricingPortal() {
                                                     )}
                                                 </td>
                                                 <td className="px-4 py-3 text-right">
-                                                    <span className="font-extrabold text-slate-900">₹{Number(test.price || 0).toLocaleString()}</span>
+                                                    <span className="font-extrabold text-slate-900">₹{Number(test.price || 0).toLocaleString('en-IN')}</span>
                                                 </td>
                                                 <td className="px-4 py-3 text-right">
                                                     <div className="flex items-center justify-end gap-1">

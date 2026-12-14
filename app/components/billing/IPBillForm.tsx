@@ -269,12 +269,12 @@ export default function IPBillForm({ admissionId }: IPBillFormProps) {
               </span>
               <h3 className="font-bold text-slate-900 text-base">{surgeryPackage.packageName}</h3>
               <p className="text-xs text-slate-600 mt-0.5">
-                Inclusions ({surgeryPackage.includedDays} days {surgeryPackage.includedRoomType}, standard consumables up to ₹{Number(surgeryPackage.includedConsumablesLimit || 0).toLocaleString()}, routine meds up to ₹{Number(surgeryPackage.includedMedicinesLimit || 0).toLocaleString()}) are covered under the agreed price. Extra charges are itemized below.
+                Inclusions ({surgeryPackage.includedDays} days {surgeryPackage.includedRoomType}, standard consumables up to ₹{Number(surgeryPackage.includedConsumablesLimit || 0).toLocaleString('en-IN')}, routine meds up to ₹{Number(surgeryPackage.includedMedicinesLimit || 0).toLocaleString('en-IN')}) are covered under the agreed price. Extra charges are itemized below.
               </p>
             </div>
             <div className="text-right sm:pl-4">
               <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">Agreed Package Price</span>
-              <span className="font-mono text-xl font-black text-rose-700">₹{Number(surgeryPackage.packagePrice).toLocaleString()}</span>
+              <span className="font-mono text-xl font-black text-rose-700">₹{Number(surgeryPackage.packagePrice).toLocaleString('en-IN')}</span>
             </div>
           </div>
         </div>

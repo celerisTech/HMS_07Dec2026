@@ -326,7 +326,7 @@ export default function PatientQuickView({
                   }`}>
                     <div className="text-[10px] uppercase font-semibold text-slate-500">Outstanding Due</div>
                     <div className="text-sm font-bold mt-0.5">
-                      ₹{pending?.outstandingAmount.toLocaleString() || '0'}
+                      ₹{pending?.outstandingAmount.toLocaleString('en-IN') || '0'}
                     </div>
                   </div>
 

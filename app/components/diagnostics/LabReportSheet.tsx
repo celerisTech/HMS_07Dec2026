@@ -518,12 +518,7 @@ export default function LabReportSheet({
                         </div>
                     ) : (
                         <div className="space-y-2">
-                            {impression && (
-                                <div className="p-2.5 bg-teal-50/70 border border-teal-200 rounded text-xs">
-                                    <span className="font-bold text-teal-900 block mb-0.5">Clinical Impression:</span>
-                                    <span className="text-slate-800">{impression}</span>
-                                </div>
-                            )}
+                         
                             {findings && (
                                 <div className="p-2.5 bg-slate-100 border border-slate-200 rounded text-xs">
                                     <span className="font-bold text-slate-800 block mb-0.5">Technician Remarks:</span>
@@ -714,6 +709,20 @@ export function generateLabReportPrintHtml(options: GenerateLabReportPrintHtmlOp
     const isSmallA5 = options.paperSize === 'A5'
         || (options.paperSize !== 'A4' && paramRowCount <= 5 && !impression && !findings);
 
+    const formatResultCellHtml = (p: LabParameterItem) => {
+        const valText = p.value !== undefined && p.value !== '' ? String(p.value) : '—';
+        const pStatus = String(p.status || 'NORMAL').toUpperCase();
+        const isHigh = pStatus === 'HIGH' || pStatus === 'CRITICAL';
+        const isLow = pStatus === 'LOW';
+        const arrowHtml = isHigh
+            ? ' <span class="flag-arrow flag-high">(▲)</span>'
+            : isLow
+            ? ' <span class="flag-arrow flag-low">(▼)</span>'
+            : '';
+        const resClass = isHigh ? 'res-col res-high' : isLow ? 'res-col res-low' : 'res-col';
+        return `<td class="${resClass}">${valText}${arrowHtml}</td>`;
+    };
+
     const rowsHtmlA4 = renderedRows.map(row => {
         if (row.type === 'group') {
             return `<tr class="header-banner"><td colspan="4">${row.title}</td></tr>`;
@@ -729,7 +738,7 @@ export function generateLabReportPrintHtml(options: GenerateLabReportPrintHtmlOp
         return `
         <tr>
             <td class="${isIndented ? 'indented' : ''}">${p.name}</td>
-            <td class="res-col">${p.value !== undefined && p.value !== '' ? p.value : '—'}</td>
+            ${formatResultCellHtml(p)}
             <td class="range-col">${p.range || ''}</td>
             <td class="unit-col">${p.unit || ''}</td>
         </tr>`;
@@ -750,7 +759,7 @@ export function generateLabReportPrintHtml(options: GenerateLabReportPrintHtmlOp
         return `
         <tr>
             <td class="${isIndented ? 'indented' : ''}">${p.name}</td>
-            <td class="res-col">${p.value !== undefined && p.value !== '' ? p.value : '—'}</td>
+            ${formatResultCellHtml(p)}
             <td class="unit-col">${p.unit || ''}</td>
             <td class="range-col">${p.range || ''}</td>
         </tr>`;
@@ -895,8 +904,21 @@ export function generateLabReportPrintHtml(options: GenerateLabReportPrintHtmlOp
             padding-left: 14px !important;
         }
         .res-col {
-            font-weight: 700;
+            font-weight: 800;
             text-align: center;
+        }
+        .res-high {
+            font-weight: 900;
+            color: #be123c;
+        }
+        .res-low {
+            font-weight: 900;
+            color: #b45309;
+        }
+        .flag-arrow {
+            font-weight: 900;
+            font-size: 8.5pt;
+            margin-left: 2px;
         }
         .range-col, .unit-col {
             color: #111;

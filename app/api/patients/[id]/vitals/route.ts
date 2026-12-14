@@ -2,6 +2,8 @@ import { withAuth } from '@/lib/api-auth';
 import { NextRequest, NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 import prisma from '@/lib/prisma';
+import { getServerHospitalTimezone } from '@/lib/services/hospital-time.service';
+import { getHospitalDayRange } from '@/lib/utils/time';
 
 async function _hms_GET(
     request: NextRequest,
@@ -279,8 +281,8 @@ async function _hms_POST(
         let targetVisitId = visitId;
         if (!recordedObservationId) {
             if (!targetVisitId) {
-                const startOfDay = new Date();
-                startOfDay.setHours(0, 0, 0, 0);
+                const hospitalTz = await getServerHospitalTimezone();
+                const startOfDay = getHospitalDayRange(new Date(), hospitalTz).start;
 
                 const todayVisit = await prisma.oPVisit.findFirst({
                     where: {

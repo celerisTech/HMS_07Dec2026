@@ -4,6 +4,8 @@ import { NextRequest, NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 import { prisma } from '@/lib/prisma';
 import crypto from 'crypto';
+import { getServerHospitalTimezone } from '@/lib/services/hospital-time.service';
+import { getHospitalTodayYMD } from '@/lib/utils/time';
 
 let tableInitialized = false;
 
@@ -50,7 +52,8 @@ async function _hms_GET(request: NextRequest) {
 
     // 1. Dashboard summary: Today's visits across all inpatients
     if (isToday || dateParam) {
-      const targetDate = dateParam || new Date().toISOString().split('T')[0];
+      const hospitalTz = await getServerHospitalTimezone();
+      const targetDate = dateParam || getHospitalTodayYMD(hospitalTz);
       const visits: any[] = await prisma.$queryRawUnsafe(`
         SELECT 
           cv.id,
@@ -95,7 +98,8 @@ async function _hms_GET(request: NextRequest) {
 
     // 2. Inpatients List with Today's Visits overview for Dashboard Card
     if (activeInpatientsOnly) {
-      const todayStr = new Date().toISOString().split('T')[0];
+      const hospitalTz = await getServerHospitalTimezone();
+      const todayStr = getHospitalTodayYMD(hospitalTz);
       const inpatients: any[] = await prisma.$queryRawUnsafe(`
         SELECT 
           a.id AS admissionId,

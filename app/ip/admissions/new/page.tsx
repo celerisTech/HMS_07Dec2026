@@ -10,11 +10,11 @@ import {
   Scissors, Package, Check, Sparkles, Filter,
   ShieldCheck, Printer, PenTool, Baby, Activity, UserPlus,
   RefreshCw, Eye, ChevronDown, X, Maximize2, Minimize2,
-  Pill, FlaskConical, History, Send, Lock, Calculator
+  Pill, FlaskConical, History, Send, Lock, Calculator, Users, Clock, Building
 } from 'lucide-react';
 import { formatCurrency, formatDate } from '@/lib/utils/format';
 import StandardHeader from '@/app/components/StandardHeader';
-import AIAssistButton from '@/app/components/ai/AIAssistButton';
+import ConfirmDialog from '@/app/components/ConfirmDialog';
 import SignaturePad from '@/app/components/clinical/SignaturePad';
 import { printStandardHospitalForm, generateStandardHospitalFormHtml } from '@/lib/reports/form-generator';
 import { HospitalHeaderConfig } from '@/lib/reports/hospital-forms-registry';
@@ -538,9 +538,15 @@ function NewAdmissionContent() {
   const [advancePaymentMode, setAdvancePaymentMode] = useState<string>('CASH');
   const [createAdvancePaymentRequest, setCreateAdvancePaymentRequest] = useState<boolean>(true);
 
+  const getLocalDateTimeInput = () => {
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  };
+
   const [formData, setFormData] = useState({
     doctorId: '',
-    admissionDate: new Date().toISOString().slice(0, 16),
+    admissionDate: getLocalDateTimeInput(),
     expectedDischargeDate: '',
     admissionType: 'REGULAR',
     diagnosis: '',
@@ -985,7 +991,7 @@ function NewAdmissionContent() {
     setOpTransferData(null);
     setFormData({
       doctorId: '',
-      admissionDate: new Date().toISOString().split('T')[0],
+      admissionDate: getLocalDateTimeInput(),
       expectedDischargeDate: '',
       admissionType: 'REGULAR',
       diagnosis: '',
@@ -1021,14 +1027,16 @@ function NewAdmissionContent() {
 
   const handleBack = useCallback(() => {
     resetAdmissionForm();
-    if (paramReturnUrl) {
+    if (paramReturnUrl && !(isReceptionist && paramReturnUrl === '/ip/dashboard')) {
       router.push(paramReturnUrl);
+    } else if (isReceptionist) {
+      router.push('/dashboard');
     } else if (typeof window !== 'undefined' && window.history.length > 1) {
       router.back();
     } else {
       router.push('/ip/dashboard');
     }
-  }, [paramReturnUrl, router, resetAdmissionForm]);
+  }, [paramReturnUrl, isReceptionist, router, resetAdmissionForm]);
 
   // Fullscreen change listener
   useEffect(() => {
@@ -1673,15 +1681,18 @@ function NewAdmissionContent() {
         }
       }
 
-      setSuccess(true);
       setShowPreAdmitModal(false);
       resetAdmissionForm();
-      router.prefetch(`/ip/admissions/${admission.id}`);
-      setTimeout(() => {
-        startTransition(() => {
-          router.push(`/ip/admissions/${admission.id}`);
-        });
-      }, 500);
+      setSuccess(true);
+      toast.success('Admission completed successfully!');
+      if (!isReceptionist) {
+        router.prefetch(`/ip/admissions/${admission.id}`);
+        setTimeout(() => {
+          startTransition(() => {
+            router.push(`/ip/admissions/${admission.id}`);
+          });
+        }, 500);
+      }
     } catch (err: any) {
       setError(err.message || 'Failed to create admission');
     } finally {
@@ -1732,86 +1743,81 @@ function NewAdmissionContent() {
     <div className="min-h-screen bg-[#f8fafc] flex flex-col font-sans text-slate-800 w-full pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
       <StandardHeader />
 
-      {/* ── Sub Navigation Strip matching Manage OP ── */}
-      <div className="bg-[#f1f5f9] border-b border-slate-300 px-3 sm:px-4 md:px-6 lg:px-8 pt-1 flex flex-wrap items-center justify-between text-xs shrink-0 gap-2">
+      {/* ── Sub Navigation Strip matching IP Dashboard ── */}
+      <div className="bg-[#f1f5f9] border-b border-slate-300 px-4 pt-1 flex items-center justify-between text-xs shrink-0 overflow-x-auto">
         <div className="flex items-center gap-1">
-          <Link
-            href="/ip/dashboard"
-            className="px-3 sm:px-4 py-1.5 text-slate-700 hover:text-slate-900 bg-transparent hover:bg-slate-200/50 font-medium transition-colors"
-          >
-            Manage IP
-          </Link>
-          <span className="px-3 sm:px-4 py-1.5 border-t-2 border-[#ea580c] bg-white text-[#ea580c] border-x border-slate-300 -mb-[1px] font-semibold shadow-2xs">
-            IP Admission
+          <span className="px-3.5 py-2 border-t-2 border-[#ea580c] bg-white text-[#ea580c] border-x border-slate-300 -mb-[1px] z-10 font-bold whitespace-nowrap flex items-center gap-1.5 shadow-2xs">
+            <UserPlus size={13} />
+            <span>New Admission</span>
           </span>
-        </div>
-
-        <div className="flex items-center gap-2 pb-1">
-          <button
-            type="button"
-            onClick={toggleFullScreen}
-            className="flex items-center gap-1 px-2.5 py-1 text-slate-600 hover:text-slate-900 hover:bg-slate-200 rounded font-semibold text-xs transition cursor-pointer"
-            title={isFullscreen ? 'Exit Full Screen' : 'Full Screen'}
+          <Link
+            href="/ip/dashboard?view=list"
+            className="px-3.5 py-2 text-slate-700 hover:text-slate-900 bg-transparent hover:bg-slate-200/50 font-bold whitespace-nowrap flex items-center gap-1.5 transition-colors"
           >
-            {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-            <span>{isFullscreen ? 'Exit Full Screen' : 'Full Screen'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleBack}
-            className="flex items-center gap-1 px-2.5 py-1 text-slate-600 hover:text-slate-900 hover:bg-slate-200 rounded font-semibold text-xs transition cursor-pointer"
+            <Users size={13} />
+            <span>Active Inpatients</span>
+          </Link>
+          <Link
+            href="/ip/dashboard?view=list&filter=OP_TRANSFER"
+            className="px-3.5 py-2 text-slate-700 hover:text-slate-900 bg-transparent hover:bg-slate-200/50 font-bold whitespace-nowrap flex items-center gap-1.5 transition-colors"
           >
-            <ArrowLeft size={13} />
-            <span>Back (Esc)</span>
-          </button>
+            <Stethoscope size={13} className="text-blue-600" />
+            <span>OP Transfer</span>
+          </Link>
+          <Link
+            href="/ip/dashboard?view=list&filter=EMERGENCY"
+            className="px-3.5 py-2 text-slate-700 hover:text-slate-900 bg-transparent hover:bg-slate-200/50 font-bold whitespace-nowrap flex items-center gap-1.5 transition-colors"
+          >
+            <Zap size={13} className="text-red-600" />
+            <span>Emergency (ER)</span>
+          </Link>
+          <Link
+            href="/ip/dashboard?view=list&filter=MLC"
+            className="px-3.5 py-2 text-slate-700 hover:text-slate-900 bg-transparent hover:bg-slate-200/50 font-bold whitespace-nowrap flex items-center gap-1.5 transition-colors"
+          >
+            <AlertTriangle size={13} className="text-rose-600" />
+            <span>Accident / MLC</span>
+          </Link>
+          <Link
+            href="/ip/dashboard?view=list&filter=MATERNITY"
+            className="px-3.5 py-2 text-slate-700 hover:text-slate-900 bg-transparent hover:bg-slate-200/50 font-bold whitespace-nowrap flex items-center gap-1.5 transition-colors"
+          >
+            <Baby size={13} className="text-pink-600" />
+            <span>Maternity</span>
+          </Link>
+          <span className="h-4 w-[1px] bg-slate-300 mx-1 self-center" />
+          <Link
+            href="/ip/dashboard?tab=history"
+            className="px-3.5 py-2 text-slate-700 hover:text-slate-900 bg-transparent hover:bg-slate-200/50 font-bold whitespace-nowrap flex items-center gap-1.5 transition-colors"
+          >
+            <Clock size={13} />
+            <span>Discharge History</span>
+          </Link>
+          <Link
+            href="/ip/dashboard?tab=wards"
+            className="px-3.5 py-2 text-slate-700 hover:text-slate-900 bg-transparent hover:bg-slate-200/50 font-bold whitespace-nowrap flex items-center gap-1.5 transition-colors"
+          >
+            <Building size={13} />
+            <span>Ward &amp; Beds Occupancy</span>
+          </Link>
         </div>
       </div>
 
       <main className="w-full mx-auto px-2 sm:px-4 md:px-6 lg:px-8 py-3 flex flex-col space-y-3 max-w-full pb-[max(3rem,calc(env(safe-area-inset-bottom)+1.5rem))]">
         {/* Single Form Card matching OP Registration UI - Full Width Responsive */}
         <div className="bg-white border border-slate-300 rounded-lg p-3 sm:p-4 md:p-5 shadow-xs flex flex-col space-y-3 w-full">
-          {/* Header strip inside card */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-slate-200 shrink-0">
-            <h3 className="text-xs font-semibold text-slate-800 tracking-wide flex items-center gap-2 flex-wrap">
-              {isDoctor ? (
-                <>
-                  <Stethoscope size={14} className="text-teal-600 shrink-0" />
-                  <span>Doctor IP Admission Order & Clinical Advice</span>
-                  <span className="text-[10px] font-bold bg-teal-100 text-teal-800 px-2 py-0.5 rounded-full border border-teal-200">
-                    {isAdmin ? 'Admin Clinical Advice Mode' : 'Doctor Consultation Mode'}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <Bed size={14} className="text-teal-600 shrink-0" />
-                  <span>Allocate Bed And Admit Patient For Inpatient Care</span>
-                  <span className="text-[10px] font-bold bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full border border-amber-200">
-                    Reception Desk Mode
-                  </span>
-                </>
-              )}
-            </h3>
-            <div className="flex items-center gap-2 flex-wrap">
-              {isAdmin && (
-                <button
-                  type="button"
-                  onClick={() => setAdminConsultationMode(prev => !prev)}
-                  className="px-2.5 py-1 text-xs font-bold rounded border transition flex items-center gap-1.5 shadow-2xs bg-teal-50 border-teal-300 text-teal-800 hover:bg-teal-100 cursor-pointer"
-                >
-                  <Stethoscope size={12} />
-                  <span>{adminConsultationMode ? 'Switch to Reception Desk Mode' : 'Switch to Clinical Advice Mode'}</span>
-                </button>
-              )}
-              <Link
-                href="/ip/dashboard"
-                onClick={resetAdmissionForm}
-                className="flex items-center gap-1 text-xs text-slate-600 hover:text-slate-900 border border-slate-300 hover:bg-slate-50 px-2.5 py-1 rounded transition self-start sm:self-auto"
+          {isAdmin && (
+            <div className="flex items-center justify-end pb-2 border-b border-slate-200 shrink-0">
+              <button
+                type="button"
+                onClick={() => setAdminConsultationMode(prev => !prev)}
+                className="px-2.5 py-1 text-xs font-bold rounded border transition flex items-center gap-1.5 shadow-2xs bg-teal-50 border-teal-300 text-teal-800 hover:bg-teal-100 cursor-pointer"
               >
-                <ArrowLeft size={12} />
-                <span>Manage IP</span>
-              </Link>
+                <Stethoscope size={12} />
+                <span>{adminConsultationMode ? 'Switch to Reception Desk Mode' : 'Switch to Clinical Advice Mode'}</span>
+              </button>
             </div>
-          </div>
+          )}
 
           {/* Error Alert */}
           {error && (
@@ -2267,10 +2273,10 @@ function NewAdmissionContent() {
                   <div>
                     <div className="h-6 flex items-center justify-between mb-1">
                       <label className="text-xs font-semibold text-slate-700 flex items-center gap-1">
-                        {isOrderLocked && <Lock size={11} className="text-amber-600" />}
+                        {isOrderLocked && !isReceptionist && <Lock size={11} className="text-amber-600" />}
                         <span>Attending Doctor</span>
                         <span className="text-rose-500">*</span>
-                        {isOrderLocked && (
+                        {isOrderLocked && !isReceptionist && (
                           <span className="text-[10px] text-amber-700 font-semibold ml-1">
                             (Assigned by Doctor)
                           </span>
@@ -2278,9 +2284,9 @@ function NewAdmissionContent() {
                       </label>
                     </div>
                     <select
-                      disabled={isOrderLocked}
+                      disabled={isOrderLocked && !isReceptionist}
                       className={`w-full border border-slate-300 rounded px-2.5 py-1.5 text-xs font-medium shadow-2xs h-8.5 ${
-                        isOrderLocked ? 'bg-slate-100 text-slate-700 cursor-not-allowed' : 'bg-white text-slate-800 focus:outline-none focus:border-teal-500 cursor-pointer'
+                        isOrderLocked && !isReceptionist ? 'bg-slate-100 text-slate-700 cursor-not-allowed' : 'bg-white text-slate-800 focus:outline-none focus:border-teal-500 cursor-pointer'
                       }`}
                       value={formData.doctorId}
                       onChange={e => setFormData({ ...formData, doctorId: e.target.value })}
@@ -2298,15 +2304,15 @@ function NewAdmissionContent() {
                   <div>
                     <div className="h-6 flex items-center justify-between mb-1">
                       <label className="text-xs font-semibold text-slate-700 flex items-center gap-1">
-                        {isOrderLocked && <Lock size={11} className="text-amber-600" />}
+                        {isOrderLocked && !isReceptionist && <Lock size={11} className="text-amber-600" />}
                         <span>Expected Discharge Date</span>
                       </label>
                     </div>
                     <input
                       type="date"
-                      disabled={isOrderLocked}
+                      disabled={isOrderLocked && !isReceptionist}
                       className={`w-full border border-slate-300 rounded px-2.5 py-1.5 text-xs font-medium shadow-2xs h-8.5 ${
-                        isOrderLocked ? 'bg-slate-100 text-slate-700 cursor-not-allowed' : 'bg-white text-slate-800 focus:outline-none focus:border-teal-500'
+                        isOrderLocked && !isReceptionist ? 'bg-slate-100 text-slate-700 cursor-not-allowed' : 'bg-white text-slate-800 focus:outline-none focus:border-teal-500'
                       }`}
                       value={formData.expectedDischargeDate}
                       onChange={e => setFormData({ ...formData, expectedDischargeDate: e.target.value })}
@@ -2319,24 +2325,12 @@ function NewAdmissionContent() {
                       <label className="text-xs font-semibold text-slate-700 flex items-center gap-1">
                         {isOrderLocked && <Lock size={11} className="text-amber-600" />}
                         <span>Provisional Diagnosis</span>
-                        {isOrderLocked ? (
+                        {isOrderLocked && (
                           <span className="text-[10px] text-amber-700 font-semibold ml-1">
                             (Doctor Clinical Order - Read Only)
                           </span>
-                        ) : (
-                          <span className="text-[10px] text-purple-700 font-semibold">(ICD-10 / Optional)</span>
                         )}
                       </label>
-                      {!isOrderLocked && (
-                        <AIAssistButton
-                          fieldName="Provisional Diagnosis"
-                          fieldType="DIAGNOSIS"
-                          currentValue={formData.diagnosis}
-                          patientContext={{ age: selectedPatient?.age, gender: selectedPatient?.gender }}
-                          onApply={t => setFormData({ ...formData, diagnosis: t })}
-                          compact={true}
-                        />
-                      )}
                     </div>
                     <div className="relative">
                       <input
@@ -3647,6 +3641,16 @@ function NewAdmissionContent() {
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        isOpen={success}
+        title="Admission Completed"
+        message="Completed successfully! Patient admitted and bed allocated."
+        onConfirm={() => setSuccess(false)}
+        showCancel={false}
+        isDestructive={false}
+        confirmText="OK"
+      />
     </div>
   );
 }

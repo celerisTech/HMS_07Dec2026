@@ -3,6 +3,8 @@ import { NextRequest, NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 import prisma from '@/lib/prisma';
 import { serverCache } from '@/lib/services/server-cache.service';
+import { getServerHospitalTimezone } from '@/lib/services/hospital-time.service';
+import { getHospitalDateParts, getHospitalTodayYMD, parseHospitalDate } from '@/lib/utils/time';
 import {
     computeAndStoreDailySummary,
     ensureDailySummaryTable,
@@ -18,29 +20,22 @@ async function _hms_GET(request: NextRequest) {
         const forceFresh = searchParams.get('fresh') === 'true';
         const reconcile = searchParams.get('reconcile') === 'true';
 
-        const parseLocalDay = (val: string | null) => {
-            if (!val) return null;
-            const d = new Date(`${val}T00:00:00`);
-            return isNaN(d.getTime()) ? null : d;
+        const hospitalTz = await getServerHospitalTimezone();
+        const rawStart = parseHospitalDate(startDateParam || dateParam || new Date(), hospitalTz) || parseHospitalDate(new Date(), hospitalTz)!;
+        const rawEnd = parseHospitalDate(endDateParam, hospitalTz) || new Date(rawStart.getTime());
+
+        const targetStart = rawStart <= rawEnd ? new Date(rawStart.getTime()) : new Date(rawEnd.getTime());
+        const endInclusive = rawStart <= rawEnd ? new Date(rawEnd.getTime()) : new Date(rawStart.getTime());
+        const targetEnd = new Date(endInclusive.getTime() + 86400000);
+
+        const toDateStr = (d: Date) => {
+            const p = getHospitalDateParts(d, hospitalTz);
+            return `${p.year}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`;
         };
-
-        const rawStart = parseLocalDay(startDateParam) || parseLocalDay(dateParam) || new Date();
-        rawStart.setHours(0, 0, 0, 0);
-
-        const rawEnd = parseLocalDay(endDateParam) || new Date(rawStart);
-        rawEnd.setHours(0, 0, 0, 0);
-
-        const targetStart = rawStart <= rawEnd ? new Date(rawStart) : new Date(rawEnd);
-        const endInclusive = rawStart <= rawEnd ? new Date(rawEnd) : new Date(rawStart);
-        const targetEnd = new Date(endInclusive);
-        targetEnd.setDate(targetEnd.getDate() + 1);
-
-        const toDateStr = (d: Date) =>
-            `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
         const startDateStr = toDateStr(targetStart);
         const endDateStr = toDateStr(endInclusive);
-        const todayStr = toDateStr(new Date());
-        const cacheKey = `dashboard:analytics:${startDateStr}_${endDateStr}`;
+        const todayStr = getHospitalTodayYMD(hospitalTz);
+        const cacheKey = `dashboard:analytics:${hospitalTz}:${startDateStr}_${endDateStr}`;
 
         if (reconcile && startDateStr === endDateStr) {
             const reconciliation = await reconcileDailySummary(startDateStr);
@@ -49,9 +44,9 @@ async function _hms_GET(request: NextRequest) {
         }
 
         const responsePayload = await serverCache.getOrSet(cacheKey, async () => {
-            const weekAgo = new Date(targetStart);
-            weekAgo.setDate(weekAgo.getDate() - 7);
-            const monthStart = new Date(targetStart.getFullYear(), targetStart.getMonth(), 1);
+            const weekAgo = new Date(targetStart.getTime() - 7 * 86400000);
+            const startParts = getHospitalDateParts(targetStart, hospitalTz);
+            const monthStart = parseHospitalDate(`${startParts.year}-${String(startParts.month).padStart(2, '0')}-01`, hospitalTz) || targetStart;
             const isPastRange = endDateStr < todayStr;
             const expectedDays = Math.round((targetEnd.getTime() - targetStart.getTime()) / 86_400_000);
 
@@ -153,6 +148,12 @@ async function _hms_GET(request: NextRequest) {
                 dayAdmissions,
                 dayDischarges,
                 apptGroupRows,
+                activeOpVisitsCount,
+                activeAdmissionsCount,
+                allPendingBillsCount,
+                allPendingLabCount,
+                todayPatientFlowCount,
+                dischargePendingAdmissions,
             ] = await Promise.all([
                 prisma.bill.aggregate({
                     where: { createdAt: { gte: weekAgo, lt: targetEnd } },
@@ -287,6 +288,69 @@ async function _hms_GET(request: NextRequest) {
                             GROUP BY status
                         `.catch(() => [])
                     ),
+                prisma.oPVisit.count({
+                    where: {
+                        visitDate: { gte: targetStart, lt: targetEnd },
+                        status: { notIn: ['COMPLETED', 'CANCELLED'] },
+                        NOT: {
+                            currentStation: 'BILLING',
+                            status: 'REGISTERED',
+                        },
+                    },
+                }).catch(() => 0),
+                prisma.admission.count({
+                    where: { status: { notIn: ['discharged', 'DISCHARGED', 'cancelled', 'CANCELLED'] } },
+                }).catch(() => 0),
+                prisma.bill.count({
+                    where: { paymentStatus: { in: ['pending', 'partial', 'PENDING', 'PARTIAL'] } },
+                }).catch(() => 0),
+                prisma.diagnosticOrderItem.count({
+                    where: {
+                        status: { in: ['PENDING', 'BILLED', 'PAID', 'IN_PROGRESS'] },
+                        order: {
+                            status: { in: ['BILLED', 'PAID', 'COMPLETED', 'IN_PROGRESS', 'PENDING'] },
+                        },
+                    },
+                }).catch(() => 0),
+                prisma.oPVisit.count({
+                    where: {
+                        visitDate: { gte: targetStart, lt: targetEnd },
+                        status: { notIn: ['CANCELLED'] },
+                    },
+                }).catch(() => 0),
+                prisma.admission.findMany({
+                    where: {
+                        status: { notIn: ['discharged', 'DISCHARGED', 'cancelled', 'CANCELLED'] },
+                        notes: { contains: '[DISCHARGE_PENDING:' },
+                    },
+                    select: {
+                        id: true,
+                        admissionDate: true,
+                        roomNumber: true,
+                        bedNumber: true,
+                        diagnosis: true,
+                        notes: true,
+                        patient: {
+                            select: {
+                                id: true,
+                                patientId: true,
+                                firstName: true,
+                                lastName: true,
+                                age: true,
+                                gender: true,
+                            },
+                        },
+                        doctor: {
+                            select: {
+                                id: true,
+                                firstName: true,
+                                lastName: true,
+                            },
+                        },
+                    },
+                    orderBy: { updatedAt: 'desc' },
+                    take: 50,
+                }).catch(() => []),
             ]);
 
             // Bed occupancy (small master table)
@@ -512,8 +576,18 @@ async function _hms_GET(request: NextRequest) {
                 labByCategory,
                 topDoctors,
                 wardStats,
+                sidebarCounts: {
+                    manageOp: Number(activeOpVisitsCount || 0) + (apptStats.checkedIn + apptStats.scheduled),
+                    inPatientServices: Number(activeAdmissionsCount || 0),
+                    investigationBilling: Number(allPendingLabCount || 0),
+                    ipBilling: Number(activeAdmissionsCount || 0),
+                    cashier: Number(allPendingBillsCount || 0),
+                    diagnostics: Number(allPendingLabCount || 0),
+                    patientFlow: Number(todayPatientFlowCount || 0),
+                },
+                dischargePendingAdmissions,
             };
-        }, { freshTtlMs: 30_000, staleTtlMs: 300_000, forceFresh });
+        }, { freshTtlMs: 4_000, staleTtlMs: 15_000, forceFresh });
 
         return NextResponse.json(responsePayload);
     } catch (error: any) {

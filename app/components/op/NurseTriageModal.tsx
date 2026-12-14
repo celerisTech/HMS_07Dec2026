@@ -1,12 +1,14 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
     X, HeartPulse, Activity, CheckCircle,
     Search, Plus, Trash2, Loader2, Save,
     ShieldAlert, Pill, FileText, Check, Info, Stethoscope
 } from 'lucide-react';
 import { toast } from 'sonner';
+import GenericMedicineSelect from './GenericMedicineSelect';
+import ComorbidityDurationInput from './ComorbidityDurationInput';
 
 export interface MedicalHistoryData {
     preExistingDiseases: string;
@@ -144,6 +146,8 @@ export default function NurseTriageModal({
     const [loadingPatient, setLoadingPatient] = useState(false);
     const [saving, setSaving] = useState(false);
     const [historyLoaded, setHistoryLoaded] = useState(false);
+    const [hasSavedDraft, setHasSavedDraft] = useState(false);
+    const draftReadyRef = useRef(false);
 
     // Vitals State
     const [weight, setWeight] = useState('');
@@ -222,7 +226,60 @@ export default function NurseTriageModal({
 
     // Initialize data from visit & auto-fetch from patient profile
     useEffect(() => {
-        if (!isOpen || !visit) return;
+        if (!isOpen || !visit) {
+            draftReadyRef.current = false;
+            return;
+        }
+
+        draftReadyRef.current = false;
+        const draftKey = visit.id ? `nurse_triage_draft_${visit.id}` : null;
+
+        const restoreDraftIfPresent = () => {
+            if (!draftKey) {
+                setHasSavedDraft(false);
+                draftReadyRef.current = true;
+                return;
+            }
+            try {
+                const raw = localStorage.getItem(draftKey);
+                if (raw) {
+                    const d = JSON.parse(raw);
+                    if (d && typeof d === 'object') {
+                        if (d.weight !== undefined) setWeight(d.weight);
+                        if (d.height !== undefined) setHeight(d.height);
+                        if (d.bloodPressure !== undefined) setBloodPressure(d.bloodPressure);
+                        if (d.pulseRate !== undefined) setPulseRate(d.pulseRate);
+                        if (d.saturation !== undefined) setSaturation(d.saturation);
+                        if (d.respiratoryRate !== undefined) setRespiratoryRate(d.respiratoryRate);
+                        if (d.temperature !== undefined) setTemperature(d.temperature);
+                        if (Array.isArray(d.selectedConditions)) setSelectedConditions(d.selectedConditions);
+                        if (d.otherConditions !== undefined) setOtherConditions(d.otherConditions);
+                        if (d.conditionDurations && typeof d.conditionDurations === 'object') setConditionDurations(d.conditionDurations);
+                        if (d.hasPastSurgeries === 'YES' || d.hasPastSurgeries === 'NO') setHasPastSurgeries(d.hasPastSurgeries);
+                        if (d.pastSurgeriesText !== undefined) setPastSurgeriesText(d.pastSurgeriesText);
+                        if (Array.isArray(d.selectedFamilyHistory)) setSelectedFamilyHistory(d.selectedFamilyHistory);
+                        if (d.familyConditionDurations && typeof d.familyConditionDurations === 'object') setFamilyConditionDurations(d.familyConditionDurations);
+                        if (d.otherFamilyHistory !== undefined) setOtherFamilyHistory(d.otherFamilyHistory);
+                        if (d.smoking === 'YES' || d.smoking === 'NO') setSmoking(d.smoking);
+                        if (d.smokingDetails !== undefined) setSmokingDetails(d.smokingDetails);
+                        if (d.alcohol === 'YES' || d.alcohol === 'NO') setAlcohol(d.alcohol);
+                        if (d.alcoholDetails !== undefined) setAlcoholDetails(d.alcoholDetails);
+                        if (d.tobacco === 'YES' || d.tobacco === 'NO') setTobacco(d.tobacco);
+                        if (d.tobaccoDetails !== undefined) setTobaccoDetails(d.tobaccoDetails);
+                        if (d.personalNotes !== undefined) setPersonalNotes(d.personalNotes);
+                        if (Array.isArray(d.medications)) setMedications(d.medications);
+                        if (Array.isArray(d.allergies)) setAllergies(d.allergies);
+                        setHasSavedDraft(true);
+                    }
+                } else {
+                    setHasSavedDraft(false);
+                }
+            } catch {
+                setHasSavedDraft(false);
+            } finally {
+                draftReadyRef.current = true;
+            }
+        };
 
         // 1. Initialize vitals from current visit
         setWeight(visit.weight ? String(visit.weight) : '');
@@ -246,7 +303,10 @@ export default function NurseTriageModal({
         setRespiratoryRate(initRR);
 
         const patientId = visit.patientId || visit.patient?.id;
-        if (!patientId) return;
+        if (!patientId) {
+            restoreDraftIfPresent();
+            return;
+        }
 
         // 2. Auto-fetch clinical history, allergies, and medications for repeat/returning patients
         const fetchClinicalHistory = async () => {
@@ -515,11 +575,79 @@ export default function NurseTriageModal({
                 console.error('Error auto-fetching patient clinical history:', err);
             } finally {
                 setLoadingPatient(false);
+                restoreDraftIfPresent();
             }
         };
 
         fetchClinicalHistory();
     }, [isOpen, visit]);
+
+    // Autosave draft to localStorage on every change so closing & reopening preserves data
+    useEffect(() => {
+        if (!isOpen || !visit?.id || !draftReadyRef.current) return;
+        const draftKey = `nurse_triage_draft_${visit.id}`;
+        try {
+            localStorage.setItem(
+                draftKey,
+                JSON.stringify({
+                    weight,
+                    height,
+                    bloodPressure,
+                    pulseRate,
+                    saturation,
+                    respiratoryRate,
+                    temperature,
+                    selectedConditions,
+                    otherConditions,
+                    conditionDurations,
+                    hasPastSurgeries,
+                    pastSurgeriesText,
+                    selectedFamilyHistory,
+                    familyConditionDurations,
+                    otherFamilyHistory,
+                    smoking,
+                    smokingDetails,
+                    alcohol,
+                    alcoholDetails,
+                    tobacco,
+                    tobaccoDetails,
+                    personalNotes,
+                    medications,
+                    allergies,
+                })
+            );
+            setHasSavedDraft(true);
+        } catch {
+            // Ignore storage quota errors
+        }
+    }, [
+        isOpen,
+        visit?.id,
+        weight,
+        height,
+        bloodPressure,
+        pulseRate,
+        saturation,
+        respiratoryRate,
+        temperature,
+        selectedConditions,
+        otherConditions,
+        conditionDurations,
+        hasPastSurgeries,
+        pastSurgeriesText,
+        selectedFamilyHistory,
+        familyConditionDurations,
+        otherFamilyHistory,
+        smoking,
+        smokingDetails,
+        alcohol,
+        alcoholDetails,
+        tobacco,
+        tobaccoDetails,
+        personalNotes,
+        medications,
+        allergies,
+    ]);
 
     if (!isOpen || !visit) return null;
 
@@ -860,6 +988,12 @@ export default function NurseTriageModal({
 
             const result = await res.json();
             if (result.success) {
+                if (visit?.id) {
+                    try {
+                        localStorage.removeItem(`nurse_triage_draft_${visit.id}`);
+                    } catch {}
+                }
+                setHasSavedDraft(false);
                 toast.success('Vitals & Clinical History saved! Patient sent to Doctor Consultation.', { id: loadingToast });
                 onSaved(result.data);
                 onClose();
@@ -892,6 +1026,11 @@ export default function NurseTriageModal({
                                 <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 bg-teal-700 text-white border border-teal-800">
                                     Token #{visit.tokenNumber}
                                 </span>
+                                {hasSavedDraft && (
+                                    <span className="text-[10px] font-bold px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                        Autosaved
+                                    </span>
+                                )}
                             </div>
                             <p className="text-[11px] text-slate-500 font-medium">
                                 Auto-syncs to Doctor's OP Case Sheet & Inpatient (IP) Transfer
@@ -1217,12 +1356,9 @@ export default function NurseTriageModal({
                                             <span className="text-xs font-bold text-slate-800" title={cond}>
                                                 {cond} :
                                             </span>
-                                            <input
-                                                type="text"
+                                            <ComorbidityDurationInput
                                                 value={conditionDurations[cond] || ''}
-                                                onChange={(e) => handleConditionDurationChange(cond, e.target.value)}
-                                                placeholder="Dur: e.g. 5 yrs"
-                                                className="w-24 px-1.5 py-0.5 bg-slate-50 border border-slate-300 text-xs font-semibold text-slate-900 focus:outline-none focus:border-teal-600 focus:bg-white"
+                                                onChange={(val) => handleConditionDurationChange(cond, val)}
                                             />
                                             <button
                                                 type="button"
@@ -1567,12 +1703,10 @@ export default function NurseTriageModal({
                                 <div className="flex items-center gap-2">
                                     <div className="flex-1">
                                         <label className="block text-[10px] font-bold text-slate-600 uppercase mb-0.5">Medicine Name</label>
-                                        <input
-                                            type="text"
+                                        <GenericMedicineSelect
                                             value={newMedName}
-                                            onChange={(e) => setNewMedName(e.target.value)}
-                                            placeholder="Medicine (e.g. Tab Metformin)"
-                                            className="w-full px-2 py-1 bg-white border border-slate-300 rounded-none text-xs text-slate-800 focus:outline-none focus:border-teal-600 shadow-2xs"
+                                            onChange={setNewMedName}
+                                            placeholder="Select generic name or type medicine..."
                                         />
                                     </div>
                                     <div className="w-28 shrink-0">

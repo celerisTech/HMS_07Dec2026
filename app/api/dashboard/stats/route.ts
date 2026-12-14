@@ -3,21 +3,20 @@ import { NextRequest, NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 import { prisma } from '@/lib/prisma';
 import { serverCache } from '@/lib/services/server-cache.service';
+import { getServerHospitalTimezone } from '@/lib/services/hospital-time.service';
+import { getHospitalDayRange } from '@/lib/utils/time';
 
 async function _hms_GET(request: NextRequest) {
     try {
         const forceFresh = request.nextUrl.searchParams.get('fresh') === 'true';
 
+        const hospitalTz = await getServerHospitalTimezone();
         const responsePayload = await serverCache.getOrSet(
-            'dashboard:stats',
+            `dashboard:stats:${hospitalTz}`,
             async () => {
-                const today = new Date();
-                today.setHours(0, 0, 0, 0);
-                const tomorrow = new Date(today);
-                tomorrow.setDate(tomorrow.getDate() + 1);
+                const { start: today, nextDay: tomorrow } = getHospitalDayRange(new Date(), hospitalTz);
 
-                const yesterday = new Date();
-                yesterday.setHours(yesterday.getHours() - 24);
+                const yesterday = new Date(Date.now() - 86400000);
 
                 const [
                     todayPatientsCount,

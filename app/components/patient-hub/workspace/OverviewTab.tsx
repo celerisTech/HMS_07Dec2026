@@ -155,7 +155,7 @@ export default function OverviewTab({ summary, onSwitchTab }: OverviewTabProps) 
             }`}>
               <div className="text-[10px] uppercase font-semibold text-slate-500">Outstanding Balance</div>
               <div className="text-base font-bold mt-0.5">
-                ₹{pending.outstandingAmount.toLocaleString()}
+                ₹{pending.outstandingAmount.toLocaleString('en-IN')}
               </div>
               <button
                 type="button"

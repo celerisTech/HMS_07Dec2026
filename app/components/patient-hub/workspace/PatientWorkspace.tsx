@@ -248,7 +248,7 @@ export default function PatientWorkspace({ patientId }: PatientWorkspaceProps) {
       key: 'billing',
       label: 'Billing',
       icon: CreditCard,
-      badge: summary?.pending?.outstandingAmount ? `₹${summary.pending.outstandingAmount.toLocaleString()}` : null,
+      badge: summary?.pending?.outstandingAmount ? `₹${summary.pending.outstandingAmount.toLocaleString('en-IN')}` : null,
       badgeColor: 'bg-amber-100 text-amber-900 font-bold'
     },
     { key: 'clinical', label: 'Clinical Notes', icon: Activity },
@@ -688,7 +688,7 @@ export default function PatientWorkspace({ patientId }: PatientWorkspaceProps) {
                   <span className={`font-bold ${
                     summary.pending.outstandingAmount > 0 ? 'text-amber-800' : 'text-emerald-700'
                   }`}>
-                    ₹{summary.pending.outstandingAmount.toLocaleString()}
+                    ₹{summary.pending.outstandingAmount.toLocaleString('en-IN')}
                   </span>
                 </div>
 

@@ -188,7 +188,7 @@ export default function VisitsTab({ patientId }: VisitsTabProps) {
                 {visit.bills?.length > 0 && (
                   <span className="text-[11px] px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 flex items-center gap-1">
                     <CreditCard className="w-3 h-3" />
-                    <span>₹{visit.bills[0].totalAmount.toLocaleString()}</span>
+                    <span>₹{visit.bills[0].totalAmount.toLocaleString('en-IN')}</span>
                   </span>
                 )}
                 <div className="p-1 text-slate-400">

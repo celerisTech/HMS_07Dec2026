@@ -2,6 +2,8 @@ import { withAuth } from '@/lib/api-auth';
 import { NextRequest, NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 import { prisma } from '@/lib/prisma';
+import { getServerHospitalTimezone } from '@/lib/services/hospital-time.service';
+import { parseHospitalDate, getHospitalWeekday } from '@/lib/utils/time';
 
 async function _hms_GET(request: NextRequest) {
     try {
@@ -16,13 +18,9 @@ async function _hms_GET(request: NextRequest) {
             );
         }
 
-        // Parse the date
-        const visitDate = new Date(date);
-        visitDate.setHours(0, 0, 0, 0);
-
-        // Get the day of week
-        const dayNames = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
-        const dayOfWeek = dayNames[visitDate.getDay()] as any;
+        const hospitalTz = await getServerHospitalTimezone();
+        const visitDate = parseHospitalDate(date, hospitalTz) || parseHospitalDate(new Date(), hospitalTz)!;
+        const dayOfWeek = getHospitalWeekday(visitDate, hospitalTz) as any;
 
         // Check doctor availability for this day
         const availability = await prisma.doctorAvailability.findUnique({
@@ -42,8 +40,7 @@ async function _hms_GET(request: NextRequest) {
         }
 
         // Get the last token number for this doctor on this date
-        const dateEnd = new Date(visitDate);
-        dateEnd.setDate(dateEnd.getDate() + 1);
+        const dateEnd = new Date(visitDate.getTime() + 86400000);
         
         let lastVisit: any = null;
         let registeredCount = 0;

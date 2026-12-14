@@ -3,6 +3,8 @@ import { NextRequest, NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 import { prisma } from '@/lib/prisma';
 import { serverCache } from '@/lib/services/server-cache.service';
+import { getServerHospitalTimezone } from '@/lib/services/hospital-time.service';
+import { getHospitalDayRange, parseHospitalDate } from '@/lib/utils/time';
 
 async function _hms_GET(request: NextRequest) {
     try {
@@ -13,35 +15,26 @@ async function _hms_GET(request: NextRequest) {
         const search = searchParams.get('search')?.trim();
         const limit = Math.min(500, Math.max(1, parseInt(searchParams.get('limit') || '250', 10) || 250));
         const forceFresh = searchParams.get('fresh') === 'true';
-        const cacheKey = `cashier:summary:${dateParam || ''}:${startDateParam || ''}:${endDateParam || ''}:${search || ''}:${limit}`;
+        const hospitalTz = await getServerHospitalTimezone();
+        const cacheKey = `cashier:summary:${hospitalTz}:${dateParam || ''}:${startDateParam || ''}:${endDateParam || ''}:${search || ''}:${limit}`;
 
         const payload = await serverCache.getOrSet(cacheKey, async () => {
             let dateFilter: any = {};
             let targetDateDisplay = new Date();
 
             if (dateParam) {
-                const date = new Date(dateParam);
-                const startOfDay = new Date(date);
-                startOfDay.setHours(0, 0, 0, 0);
-                const endOfDay = new Date(date);
-                endOfDay.setHours(23, 59, 59, 999);
-                dateFilter = { gte: startOfDay, lte: endOfDay };
-                targetDateDisplay = date;
+                const range = getHospitalDayRange(dateParam, hospitalTz);
+                dateFilter = { gte: range.start, lte: range.end };
+                targetDateDisplay = range.start;
             } else if (startDateParam || endDateParam) {
                 dateFilter = {};
-                if (startDateParam) dateFilter.gte = new Date(startDateParam);
+                if (startDateParam) dateFilter.gte = parseHospitalDate(startDateParam, hospitalTz)!;
                 if (endDateParam) {
-                    const end = new Date(endDateParam);
-                    end.setHours(23, 59, 59, 999);
-                    dateFilter.lte = end;
+                    dateFilter.lte = getHospitalDayRange(endDateParam, hospitalTz).end;
                 }
             } else {
-                const now = new Date();
-                const start = new Date(now);
-                start.setHours(0, 0, 0, 0);
-                const end = new Date(now);
-                end.setHours(23, 59, 59, 999);
-                dateFilter = { gte: start, lte: end };
+                const range = getHospitalDayRange(new Date(), hospitalTz);
+                dateFilter = { gte: range.start, lte: range.end };
             }
 
             const where: any = {
@@ -149,10 +142,22 @@ async function _hms_GET(request: NextRequest) {
             groupedTotals.forEach((row) => {
                 const amount = Number(row._sum.amount || 0);
                 const method = (row.paymentMode || 'CASH') as 'CASH' | 'UPI';
+                if (row.requestType === 'DOCTOR_CHANGE_REFUND') {
+                    if (method === 'CASH') totalCash -= amount;
+                    else if (method === 'UPI') totalUPI -= amount;
+                    if (method === 'CASH') breakdown['CONSULTATION'].cash -= amount;
+                    else if (method === 'UPI') breakdown['CONSULTATION'].upi -= amount;
+                    breakdown['CONSULTATION'].total -= amount;
+                    return;
+                }
                 if (method === 'CASH') totalCash += amount;
                 else if (method === 'UPI') totalUPI += amount;
 
-                const normalizedType = row.requestType === 'IP_FINAL_BILL' ? 'IP_BILL' : row.requestType;
+                const normalizedType = row.requestType === 'IP_FINAL_BILL'
+                    ? 'IP_BILL'
+                    : row.requestType === 'DOCTOR_CHANGE_EXTRA'
+                        ? 'CONSULTATION'
+                        : row.requestType;
                 if (breakdown[normalizedType]) {
                     if (method === 'CASH') breakdown[normalizedType].cash += amount;
                     else if (method === 'UPI') breakdown[normalizedType].upi += amount;

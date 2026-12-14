@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import StandardHeader from '@/app/components/StandardHeader';
 import { formatDate } from '@/lib/utils/format';
+import { getHospitalDateParts, getHospitalTodayYMD } from '@/lib/utils/time';
 import { toast } from 'sonner';
 
 interface InpatientOption {
@@ -96,6 +97,11 @@ function extractDateOnly(val: string | Date | undefined | null): string {
   return `${y}-${m}-${d}`;
 }
 
+function getHospitalNowHHMM(): string {
+  const { hour, minute } = getHospitalDateParts(new Date());
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+}
+
 export default function ConsultantVisitsView({ embedded = false }: { embedded?: boolean } = {}) {
   const searchParams = useSearchParams();
   const initialAdmissionId = searchParams.get('admissionId') || '';
@@ -111,25 +117,28 @@ export default function ConsultantVisitsView({ embedded = false }: { embedded?: 
 
   // ── Entry Form States (Neat Single-Row Alignment) ──
   // 1. Date
-  const [visitDate, setVisitDate] = useState<string>(extractDateOnly(new Date()));
+  const [visitDate, setVisitDate] = useState<string>(() => getHospitalTodayYMD());
   // 2. Doctor Name
   const [doctorName, setDoctorName] = useState<string>('');
   const [isCustomDoctor, setIsCustomDoctor] = useState<boolean>(false);
-  // 3. Visiting Time (Native HTML time picker with clock)
-  const [visitTime, setVisitTime] = useState<string>('11:00');
+  // 3. Visiting Time (Defaults to current hospital time)
+  const [visitTime, setVisitTime] = useState<string>(() => getHospitalNowHHMM());
   // 4. Patient Name (Searchable IP Combobox)
   const [selectedAdmissionId, setSelectedAdmissionId] = useState<string>(initialAdmissionId);
   const [patientSearchInput, setPatientSearchInput] = useState<string>('');
   const [isPatientDropdownOpen, setIsPatientDropdownOpen] = useState<boolean>(false);
   const patientDropdownRef = useRef<HTMLDivElement>(null);
+  const entryFormRef = useRef<HTMLDivElement>(null);
   // 5. Ward / Room
   const [wardRoomNo, setWardRoomNo] = useState<string>('');
   // 6. Staff Nurse
   const [nurseStaffName, setNurseStaffName] = useState<string>('Staff Nurse');
 
-  // Search & Filter for Table
+  // Search, Filter & Grouping Mode for Table (Default: Patient-Wise)
   const [tableSearch, setTableSearch] = useState<string>('');
   const [dateFilter, setDateFilter] = useState<string>('');
+  const [viewMode, setViewMode] = useState<'PATIENT' | 'DATE'>('PATIENT');
+  const [collapsedPatientIds, setCollapsedPatientIds] = useState<Set<string>>(new Set());
 
   // Patient Card Modal View (SARASHWADY HOSPITAL format)
   const [cardModalAdmissionId, setCardModalAdmissionId] = useState<string | null>(null);
@@ -285,17 +294,41 @@ export default function ConsultantVisitsView({ embedded = false }: { embedded?: 
 
   // Filtered IP patients for the dropdown search
   const filteredDropdownPatients = useMemo(() => {
-    if (!patientSearchInput.trim()) return inpatients;
-    const q = patientSearchInput.toLowerCase();
-    const matches = inpatients.filter(p =>
+    const raw = patientSearchInput.trim();
+    if (!raw || selectedAdmissionId) return inpatients;
+    const q = raw.toLowerCase();
+    return inpatients.filter(p =>
       `${p.firstName} ${p.lastName}`.toLowerCase().includes(q) ||
       (p.uhid || '').toLowerCase().includes(q) ||
       (p.roomNumber || '').toLowerCase().includes(q) ||
       (p.bedNumber || '').toLowerCase().includes(q) ||
       (p.phone || '').toLowerCase().includes(q)
     );
-    return matches.length > 0 ? matches : inpatients;
-  }, [inpatients, patientSearchInput]);
+  }, [inpatients, patientSearchInput, selectedAdmissionId]);
+
+  // Pre-fill Entry Bar directly from a Patient-Wise card
+  const handleQuickLogForPatient = (group: {
+    admissionId: string;
+    patientName: string;
+    uhid: string;
+    roomNumber?: string;
+    bedNumber?: string;
+    visits: VisitRow[];
+  }) => {
+    setSelectedAdmissionId(group.admissionId);
+    setPatientSearchInput(`${group.patientName} · Room ${group.roomNumber || '—'} (${group.uhid})`);
+    setWardRoomNo(`Room ${group.roomNumber || '—'} (Bed ${group.bedNumber || '—'})`);
+    setVisitDate(getHospitalTodayYMD());
+    setVisitTime(getHospitalNowHHMM());
+    const lastDoc = group.visits[0]?.doctorName;
+    if (lastDoc && !doctorName) {
+      setDoctorName(lastDoc);
+      setIsCustomDoctor(false);
+    }
+    setIsPatientDropdownOpen(false);
+    entryFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    toast.info(`Ready to log visit for ${group.patientName}`);
+  };
 
   // Handle Save New Visit Entry
   const handleSaveVisit = async (e: React.FormEvent) => {
@@ -463,6 +496,43 @@ export default function ConsultantVisitsView({ embedded = false }: { embedded?: 
     });
   }, [allVisits, dateFilter, tableSearch]);
 
+  // Patient-wise grouped visits (Default view)
+  const patientWiseGroups = useMemo(() => {
+    const map = new Map<string, {
+      key: string;
+      admissionId: string;
+      patientName: string;
+      uhid: string;
+      age?: number;
+      gender?: string;
+      roomNumber?: string;
+      bedNumber?: string;
+      visits: VisitRow[];
+    }>();
+
+    for (const v of filteredVisits) {
+      const key = v.admissionId || v.patientId || `${v.uhid}-${v.patientFirstName}`;
+      const existing = map.get(key);
+      if (existing) {
+        existing.visits.push(v);
+      } else {
+        map.set(key, {
+          key,
+          admissionId: v.admissionId,
+          patientName: `${v.patientFirstName || ''} ${v.patientLastName || ''}`.trim() || 'Patient',
+          uhid: v.uhid || '',
+          age: v.patientAge,
+          gender: v.patientGender,
+          roomNumber: v.roomNumber,
+          bedNumber: v.bedNumber,
+          visits: [v],
+        });
+      }
+    }
+
+    return Array.from(map.values());
+  }, [filteredVisits]);
+
   return (
     <div className={embedded ? "w-full space-y-3.5 font-sans" : "min-h-screen bg-slate-100 flex flex-col font-sans"}>
       {!embedded && <StandardHeader />}
@@ -519,8 +589,8 @@ export default function ConsultantVisitsView({ embedded = false }: { embedded?: 
       {/* Main Container */}
       <div className={embedded ? "w-full space-y-3.5" : "flex-1 max-w-[1750px] w-full mx-auto p-3 sm:p-4 space-y-3.5"}>
 
-        {/* ── 1. EXACT ONE ROW PROPER ALIGNED ENTRY BAR (Flat Height h-10, Working Search & Doctors) ── */}
-        <div className="bg-white border-2 border-teal-600 rounded-lg shadow-sm p-3.5">
+        {/* ── 1. USER-FRIENDLY ENTRY BAR (Patient-first auto-fills Ward & Doctor, Current Time + Now button) ── */}
+        <div ref={entryFormRef} className="bg-white border-2 border-teal-600 rounded-lg shadow-sm p-3.5">
           <div className="flex items-center justify-between pb-2 mb-2.5 border-b border-slate-200">
             <div className="flex items-center gap-2 text-xs font-black text-teal-900 uppercase tracking-wide">
               <div className="w-5 h-5 rounded-full bg-teal-100 text-teal-800 flex items-center justify-center font-bold">
@@ -543,27 +613,126 @@ export default function ConsultantVisitsView({ embedded = false }: { embedded?: 
           </div>
 
           <form onSubmit={handleSaveVisit}>
-            {/* Exactly One Neat Row: Date | Doctor | Time | Patient Name (Search IP) | Ward | Staff Nurse | Button */}
+            {/* User-Friendly Single Row: Patient (Search IP) | Ward | Doctor | Date | Time (+Now) | Staff | + Add */}
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-12 gap-2.5 items-end text-xs">
-              
-              {/* 1. Date */}
+
+              {/* 1. Patient Name (Search IP Combobox — Auto-fills Ward & Doctor) */}
+              <div className="lg:col-span-3 relative" ref={patientDropdownRef}>
+                <label className="block text-[10px] font-bold text-slate-700 uppercase tracking-wider mb-1">
+                  1. Patient Name (Search IP) *
+                </label>
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={patientSearchInput}
+                    onChange={(e) => {
+                      setPatientSearchInput(e.target.value);
+                      setIsPatientDropdownOpen(true);
+                      if (selectedAdmissionId) {
+                        setSelectedAdmissionId('');
+                        setWardRoomNo('');
+                      }
+                    }}
+                    onFocus={() => setIsPatientDropdownOpen(true)}
+                    placeholder="Click to select or search IP Patient..."
+                    required
+                    className="w-full h-10 pl-2.5 pr-7 bg-white border border-slate-300 rounded-lg font-bold text-slate-900 text-xs focus:ring-2 focus:ring-teal-500 focus:outline-none shadow-2xs truncate"
+                  />
+                  {selectedAdmissionId || patientSearchInput ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedAdmissionId('');
+                        setPatientSearchInput('');
+                        setWardRoomNo('');
+                        setIsPatientDropdownOpen(true);
+                      }}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                      title="Clear selected patient"
+                    >
+                      <X size={14} />
+                    </button>
+                  ) : (
+                    <ChevronDown
+                      size={14}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+                    />
+                  )}
+                </div>
+
+                {/* Dropdown Panel with admitted patients */}
+                {isPatientDropdownOpen && (
+                  <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-slate-300 rounded-lg shadow-2xl z-50 overflow-hidden animate-in fade-in-50 duration-150">
+                    <div className="p-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-[11px] font-bold text-slate-600">
+                      <span>Currently Admitted Inpatients ({filteredDropdownPatients.length})</span>
+                      <span className="text-[10px] text-teal-700 font-semibold">Click to select</span>
+                    </div>
+
+                    <div className="max-h-60 overflow-y-auto divide-y divide-slate-100">
+                      {filteredDropdownPatients.length === 0 ? (
+                        <div className="p-4 text-center text-xs text-slate-500">
+                          <Bed size={20} className="text-slate-300 mx-auto mb-1" />
+                          <p className="font-bold">No admitted inpatients matched.</p>
+                          <p className="text-[10px] text-slate-400 mt-0.5">Try another name, UHID, or room number</p>
+                        </div>
+                      ) : (
+                        filteredDropdownPatients.map(p => (
+                          <div
+                            key={p.admissionId}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              handleSelectPatient(p);
+                            }}
+                            className={`p-2.5 hover:bg-teal-50 transition cursor-pointer flex items-center justify-between gap-2 text-xs ${
+                              p.admissionId === selectedAdmissionId ? 'bg-teal-50/80' : ''
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-900 truncate flex items-center gap-1.5">
+                                <span>{p.firstName} {p.lastName}</span>
+                                {p.age ? <span className="text-[10px] text-slate-400 font-normal">({p.age}Y/{p.gender || ''})</span> : null}
+                              </div>
+                              <div className="text-[10px] text-slate-500 flex items-center gap-1.5 mt-0.5">
+                                <span className="font-mono text-teal-700 font-bold">{p.uhid}</span>
+                                {p.doctorName && (
+                                  <>
+                                    <span>·</span>
+                                    <span className="text-slate-600 truncate">{p.doctorName}</span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+
+                            <span className="text-[10px] font-extrabold text-amber-900 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded shrink-0">
+                              Room {p.roomNumber || '—'} {p.bedNumber ? `(Bed ${p.bedNumber})` : ''}
+                            </span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 2. Ward / Room (Auto-filled) */}
               <div className="lg:col-span-2">
                 <label className="block text-[10px] font-bold text-slate-700 uppercase tracking-wider mb-1">
-                  1. Date *
+                  2. Ward / Room *
                 </label>
                 <input
-                  type="date"
-                  value={visitDate}
-                  onChange={(e) => setVisitDate(e.target.value)}
+                  type="text"
+                  value={wardRoomNo}
+                  onChange={(e) => setWardRoomNo(e.target.value)}
+                  placeholder="Auto-fills on patient select"
                   required
-                  className="w-full h-10 px-2.5 bg-white border border-slate-300 rounded-lg font-bold text-slate-800 text-xs focus:ring-2 focus:ring-teal-500 focus:outline-none shadow-2xs"
+                  className="w-full h-10 px-2.5 bg-amber-50/70 border border-amber-300 rounded-lg font-extrabold text-amber-900 text-xs focus:ring-2 focus:ring-teal-500 focus:outline-none shadow-2xs"
                 />
               </div>
 
-              {/* 2. Doctor Name (Working dropdown + custom manual type) */}
+              {/* 3. Doctor Name (Working dropdown + custom manual type) */}
               <div className="lg:col-span-2">
                 <label className="block text-[10px] font-bold text-slate-700 uppercase tracking-wider mb-1">
-                  2. Doctor Name *
+                  3. Doctor Name *
                 </label>
                 {isCustomDoctor ? (
                   <div className="flex items-center gap-1">
@@ -614,126 +783,44 @@ export default function ConsultantVisitsView({ embedded = false }: { embedded?: 
                 )}
               </div>
 
-              {/* 3. Visiting Time (Clock Time Picker - No quick pick pills underneath!) */}
+              {/* 4. Date */}
               <div className="lg:col-span-1">
                 <label className="block text-[10px] font-bold text-slate-700 uppercase tracking-wider mb-1">
-                  3. Time *
+                  4. Date *
                 </label>
+                <input
+                  type="date"
+                  value={visitDate}
+                  onChange={(e) => setVisitDate(e.target.value)}
+                  required
+                  className="w-full h-10 px-2 bg-white border border-slate-300 rounded-lg font-bold text-slate-800 text-xs focus:ring-2 focus:ring-teal-500 focus:outline-none shadow-2xs"
+                />
+              </div>
+
+              {/* 5. Visiting Time (Clock Time Picker + Quick Now button) */}
+              <div className="lg:col-span-2">
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-[10px] font-bold text-slate-700 uppercase tracking-wider">
+                    5. Time *
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVisitDate(getHospitalTodayYMD());
+                      setVisitTime(getHospitalNowHHMM());
+                    }}
+                    className="text-[10px] font-extrabold text-teal-700 hover:text-teal-900 hover:underline cursor-pointer"
+                    title="Set to current hospital date & time"
+                  >
+                    Now
+                  </button>
+                </div>
                 <input
                   type="time"
                   value={visitTime}
                   onChange={(e) => setVisitTime(e.target.value)}
                   required
                   className="w-full h-10 px-2.5 bg-white border border-slate-300 rounded-lg font-bold text-slate-800 text-xs focus:ring-2 focus:ring-teal-500 focus:outline-none shadow-2xs cursor-pointer"
-                />
-              </div>
-
-              {/* 4. Patient Name (Search IP Combobox with Live Admitted Inpatients) */}
-              <div className="lg:col-span-3 relative" ref={patientDropdownRef}>
-                <label className="block text-[10px] font-bold text-slate-700 uppercase tracking-wider mb-1">
-                  4. Patient Name (Search IP) *
-                </label>
-                <div className="relative">
-                  <input
-                    type="text"
-                    value={patientSearchInput}
-                    onChange={(e) => {
-                      setPatientSearchInput(e.target.value);
-                      setIsPatientDropdownOpen(true);
-                      if (!e.target.value) {
-                        setSelectedAdmissionId('');
-                        setWardRoomNo('');
-                      }
-                    }}
-                    onFocus={() => setIsPatientDropdownOpen(true)}
-                    placeholder="Click to select or search IP Patient..."
-                    required
-                    className="w-full h-10 pl-2.5 pr-7 bg-white border border-slate-300 rounded-lg font-bold text-slate-900 text-xs focus:ring-2 focus:ring-teal-500 focus:outline-none shadow-2xs truncate"
-                  />
-                  {selectedAdmissionId ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedAdmissionId('');
-                        setPatientSearchInput('');
-                        setWardRoomNo('');
-                      }}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-700"
-                    >
-                      <X size={14} />
-                    </button>
-                  ) : (
-                    <ChevronDown
-                      size={14}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
-                    />
-                  )}
-                </div>
-
-                {/* Dropdown Panel with admitted patients */}
-                {isPatientDropdownOpen && (
-                  <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-slate-300 rounded-lg shadow-2xl z-50 overflow-hidden animate-in fade-in-50 duration-150">
-                    <div className="p-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-[11px] font-bold text-slate-600">
-                      <span>Currently Admitted Inpatients ({filteredDropdownPatients.length})</span>
-                      <span className="text-[10px] text-teal-700 font-semibold">Click to select</span>
-                    </div>
-
-                    <div className="max-h-60 overflow-y-auto divide-y divide-slate-100">
-                      {filteredDropdownPatients.length === 0 ? (
-                        <div className="p-4 text-center text-xs text-slate-500">
-                          <Bed size={20} className="text-slate-300 mx-auto mb-1" />
-                          <p className="font-bold">No admitted inpatients found.</p>
-                          <p className="text-[10px] text-slate-400 mt-0.5">Please check Inpatient Wards</p>
-                        </div>
-                      ) : (
-                        filteredDropdownPatients.map(p => (
-                          <div
-                            key={p.admissionId}
-                            onMouseDown={(e) => {
-                              e.preventDefault();
-                              handleSelectPatient(p);
-                            }}
-                            className="p-2.5 hover:bg-teal-50 transition cursor-pointer flex items-center justify-between gap-2 text-xs"
-                          >
-                            <div className="min-w-0">
-                              <div className="font-bold text-slate-900 truncate flex items-center gap-1.5">
-                                <span>{p.firstName} {p.lastName}</span>
-                                {p.age ? <span className="text-[10px] text-slate-400 font-normal">({p.age}Y/{p.gender || ''})</span> : null}
-                              </div>
-                              <div className="text-[10px] text-slate-500 flex items-center gap-1.5 mt-0.5">
-                                <span className="font-mono text-teal-700 font-bold">{p.uhid}</span>
-                                {p.doctorName && (
-                                  <>
-                                    <span>·</span>
-                                    <span className="text-slate-600 truncate">{p.doctorName}</span>
-                                  </>
-                                )}
-                              </div>
-                            </div>
-
-                            <span className="text-[10px] font-extrabold text-amber-900 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded shrink-0">
-                              Room {p.roomNumber || '—'} {p.bedNumber ? `(Bed ${p.bedNumber})` : ''}
-                            </span>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* 5. Ward / Room */}
-              <div className="lg:col-span-2">
-                <label className="block text-[10px] font-bold text-slate-700 uppercase tracking-wider mb-1">
-                  5. Ward / Room *
-                </label>
-                <input
-                  type="text"
-                  value={wardRoomNo}
-                  onChange={(e) => setWardRoomNo(e.target.value)}
-                  placeholder="e.g. Room 102 (Bed 102-1)"
-                  required
-                  className="w-full h-10 px-2.5 bg-amber-50/70 border border-amber-300 rounded-lg font-extrabold text-amber-900 text-xs focus:ring-2 focus:ring-teal-500 focus:outline-none shadow-2xs"
                 />
               </div>
 
@@ -761,7 +848,7 @@ export default function ConsultantVisitsView({ embedded = false }: { embedded?: 
                   title="Add Doctor Bedside Visit Entry"
                 >
                   <Plus size={15} strokeWidth={3} />
-                  <span>{saving ? '...' : '+ Add'}</span>
+                  <span>{saving ? '...' : 'Add'}</span>
                 </button>
               </div>
 
@@ -785,6 +872,30 @@ export default function ConsultantVisitsView({ embedded = false }: { embedded?: 
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {/* View Mode Toggle: Patient-Wise (Default) | Date-Wise */}
+              <div className="flex items-center gap-1 bg-teal-100/70 p-0.5 rounded-lg text-[11px] font-bold border border-teal-200">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('PATIENT')}
+                  className={`px-2.5 py-1 rounded-md transition cursor-pointer flex items-center gap-1 ${
+                    viewMode === 'PATIENT' ? 'bg-teal-700 text-white shadow-2xs font-black' : 'text-teal-900 hover:bg-white/60'
+                  }`}
+                >
+                  <User size={11} />
+                  <span>Patient-Wise ({patientWiseGroups.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('DATE')}
+                  className={`px-2.5 py-1 rounded-md transition cursor-pointer flex items-center gap-1 ${
+                    viewMode === 'DATE' ? 'bg-teal-700 text-white shadow-2xs font-black' : 'text-teal-900 hover:bg-white/60'
+                  }`}
+                >
+                  <Calendar size={11} />
+                  <span>Date-Wise</span>
+                </button>
+              </div>
+
               {/* Quick Filter Buttons: All | Today | Yesterday */}
               <div className="flex items-center gap-1 bg-slate-200/80 p-0.5 rounded-lg text-[11px] font-bold">
                 <button
@@ -844,13 +955,165 @@ export default function ConsultantVisitsView({ embedded = false }: { embedded?: 
                   placeholder="Search Doctor, Patient, Ward, Staff..."
                   value={tableSearch}
                   onChange={(e) => setTableSearch(e.target.value)}
-                  className="pl-8 pr-2.5 py-1 bg-white border border-slate-300 rounded text-xs font-medium focus:outline-none focus:ring-1 focus:ring-teal-500 w-56 sm:w-72 shadow-2xs"
+                  className="pl-8 pr-7 py-1 bg-white border border-slate-300 rounded text-xs font-medium focus:outline-none focus:ring-1 focus:ring-teal-500 w-56 sm:w-72 shadow-2xs"
                 />
+                {tableSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setTableSearch('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-rose-600 cursor-pointer"
+                    title="Clear search"
+                  >
+                    <X size={12} />
+                  </button>
+                )}
               </div>
             </div>
           </div>
 
-          {/* Table Data Columns: S.No | Date | Doctor Name | Patient Ward No | Patient Name | Time of Visit | Staff (Nurse) | Action */}
+          {/* Patient-Wise Grouped View (Default) or Date-Wise Flat Table */}
+          {viewMode === 'PATIENT' ? (
+            <div className="p-3 space-y-3 bg-slate-50/40">
+              {patientWiseGroups.length === 0 ? (
+                <div className="py-12 text-center text-slate-400 bg-white border border-slate-300 rounded-lg">
+                  <Stethoscope className="w-9 h-9 text-slate-300 mx-auto mb-2 opacity-60" />
+                  <p className="font-bold text-slate-600">No doctor bedside visit entries found.</p>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Select an IP Patient above and click &quot;+ Add&quot; to log a round.
+                  </p>
+                </div>
+              ) : (
+                patientWiseGroups.map((group) => {
+                  const isCollapsed = collapsedPatientIds.has(group.key);
+                  return (
+                    <div key={group.key} className="bg-white border border-slate-300 rounded-lg shadow-2xs overflow-hidden">
+                      {/* Patient Group Header */}
+                      <div
+                        onClick={() => {
+                          setCollapsedPatientIds(prev => {
+                            const next = new Set(prev);
+                            if (next.has(group.key)) next.delete(group.key);
+                            else next.add(group.key);
+                            return next;
+                          });
+                        }}
+                        className="px-3.5 py-2.5 bg-slate-50 hover:bg-teal-50/60 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 cursor-pointer transition select-none"
+                      >
+                        <div className="flex items-center gap-2.5 flex-wrap">
+                          {isCollapsed ? (
+                            <ChevronRight size={15} className="text-slate-500 shrink-0" />
+                          ) : (
+                            <ChevronDown size={15} className="text-teal-700 shrink-0" />
+                          )}
+                          <span className="font-black text-sm text-slate-900">{group.patientName}</span>
+                          {group.uhid && (
+                            <span className="font-mono text-[11px] font-bold px-1.5 py-0.5 bg-teal-50 text-teal-800 border border-teal-200 rounded">
+                              {group.uhid}
+                            </span>
+                          )}
+                          {group.age ? (
+                            <span className="text-[11px] text-slate-500 font-medium">
+                              {group.age}Y / {group.gender || ''}
+                            </span>
+                          ) : null}
+                          <span className="font-extrabold text-amber-900 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded text-[11px]">
+                            Room {group.roomNumber || '—'} {group.bedNumber ? `(Bed ${group.bedNumber})` : ''}
+                          </span>
+                          <span className="text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-teal-700 text-white">
+                            {group.visits.length} {group.visits.length === 1 ? 'Visit' : 'Visits'}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            onClick={() => handleQuickLogForPatient(group)}
+                            className="px-2.5 py-1 bg-teal-700 hover:bg-teal-800 text-white font-bold rounded text-[11px] flex items-center gap-1 shadow-2xs transition cursor-pointer"
+                            title="Log a new doctor visit for this patient"
+                          >
+                            <Plus size={12} />
+                            <span>Log Visit</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => loadPatientCard(group.admissionId)}
+                            className="px-2.5 py-1 bg-white hover:bg-teal-50 text-teal-800 border border-teal-300 font-bold rounded text-[11px] flex items-center gap-1 shadow-2xs transition cursor-pointer"
+                            title="View Full Day-wise Paper Visiting Card"
+                          >
+                            <FileText size={12} />
+                            <span>Card</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Patient's Visits Table */}
+                      {!isCollapsed && (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-xs border-collapse">
+                            <thead>
+                              <tr className="bg-slate-100/80 text-slate-700 font-bold uppercase text-[10px] border-b border-slate-200 tracking-wider">
+                                <th className="py-2 px-3 w-12 text-center">S.No</th>
+                                <th className="py-2 px-3 w-32 text-center">Date &amp; Day</th>
+                                <th className="py-2 px-3">Doctor Name</th>
+                                <th className="py-2 px-3 w-32 text-center">Time of Visit</th>
+                                <th className="py-2 px-3 w-40">Staff (Nurse)</th>
+                                <th className="py-2 px-3 w-16 text-center">Del</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 bg-white">
+                              {group.visits.map((v, vIdx) => (
+                                <tr key={v.id} className="hover:bg-teal-50/40 transition">
+                                  <td className="py-2 px-3 text-center font-mono font-bold text-slate-500">
+                                    {vIdx + 1}
+                                  </td>
+                                  <td className="py-2 px-3 text-center font-mono font-bold text-slate-800 whitespace-nowrap">
+                                    <span>{formatDate(v.visitDate)}</span>
+                                    {v.dayNumber ? (
+                                      <span className="ml-1.5 text-[10px] text-teal-800 font-extrabold uppercase bg-teal-50 px-1.5 py-0.2 rounded border border-teal-200">
+                                        Day {v.dayNumber}
+                                      </span>
+                                    ) : null}
+                                  </td>
+                                  <td className="py-2 px-3 font-bold text-slate-900">
+                                    <div className="flex items-center gap-1.5">
+                                      <Stethoscope size={13} className="text-teal-700 shrink-0" />
+                                      <span>{v.doctorName}</span>
+                                      {v.specialization && (
+                                        <span className="text-[10px] font-normal text-slate-500">({v.specialization})</span>
+                                      )}
+                                    </div>
+                                  </td>
+                                  <td className="py-2 px-3 text-center whitespace-nowrap">
+                                    <span className="font-bold text-teal-900 bg-teal-50 border border-teal-200 px-2 py-0.5 rounded text-[11px] inline-flex items-center gap-1">
+                                      <Clock size={11} className="text-teal-700" />
+                                      <span>{v.visitTime}</span>
+                                    </span>
+                                  </td>
+                                  <td className="py-2 px-3 font-semibold text-slate-700">
+                                    {v.nurseStaffName || v.signature || 'Staff Nurse'}
+                                  </td>
+                                  <td className="py-2 px-3 text-center">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteVisit(v.id)}
+                                      className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition cursor-pointer"
+                                      title="Delete entry"
+                                    >
+                                      <Trash2 size={13} />
+                                    </button>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          ) : (
           <div className="overflow-x-auto p-3 bg-white">
             <table className="w-full text-left text-xs border-collapse border border-slate-300 shadow-2xs rounded-lg overflow-hidden">
               <thead>
@@ -968,6 +1231,7 @@ export default function ConsultantVisitsView({ embedded = false }: { embedded?: 
               </tbody>
             </table>
           </div>
+          )}
 
           {/* Table Footer */}
           <div className="p-2.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-xs text-slate-500">

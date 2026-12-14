@@ -3,6 +3,8 @@ import { NextRequest, NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 import { prisma } from '@/lib/prisma';
 import { createFollowUpSchema } from '@/lib/validations/followup';
+import { getServerHospitalTimezone } from '@/lib/services/hospital-time.service';
+import { getHospitalDayRange } from '@/lib/utils/time';
 
 async function _hms_GET(request: NextRequest) {
     try {
@@ -22,11 +24,8 @@ async function _hms_GET(request: NextRequest) {
         if (patientId) where.patientId = patientId;
         if (status) where.status = status;
         if (dateString) {
-            const date = new Date(dateString);
-            const startOfDay = new Date(date);
-            startOfDay.setHours(0, 0, 0, 0);
-            const endOfDay = new Date(date);
-            endOfDay.setHours(23, 59, 59, 999);
+            const hospitalTz = await getServerHospitalTimezone();
+            const { start: startOfDay, end: endOfDay } = getHospitalDayRange(dateString, hospitalTz);
             where.scheduledDate = {
                 gte: startOfDay,
                 lte: endOfDay

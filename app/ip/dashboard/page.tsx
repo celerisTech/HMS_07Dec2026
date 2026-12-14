@@ -162,12 +162,16 @@ export default function IpDashboard() {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const tab = params.get('tab');
+      const filter = params.get('filter') as QuickFilterType | null;
       if (tab === 'wards' || tab === 'occupancy') {
         setViewMode('wards');
       } else if (tab === 'history') {
         setViewMode('history');
       } else if (tab === 'consultant-visits' || tab === 'consultant') {
         setViewMode('consultant-visits');
+      }
+      if (filter && ['ALL', 'OP_TRANSFER', 'EMERGENCY', 'MLC', 'ACCIDENT_MLC', 'MATERNITY'].includes(filter)) {
+        setQuickFilter(filter);
       }
     }
   }, []);
@@ -212,6 +216,15 @@ export default function IpDashboard() {
   }, [isDoc, viewMode]);
   const isReceptionist = !isAdm && !isDoc && !isNurse && (userRole === 'FRONT_DESK' || userPriv === 'FRONT_DESK' || userRole === 'RECEPTIONIST' || userPriv === 'RECEPTIONIST');
   const canCreateAdmission = !isNurse && (isAdm || userPriv === 'FRONT_DESK' || userPriv === 'RECEPTIONIST' || hasModulePermission(currentUser, 'ip_management', 'create'));
+
+  useEffect(() => {
+    if (isReceptionist && typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (!params.get('tab') && params.get('view') !== 'list') {
+        router.replace('/ip/admissions/new?returnUrl=/dashboard');
+      }
+    }
+  }, [isReceptionist, router]);
 
   const [editingAdmission, setEditingAdmission] = useState<Admission | null>(null);
   const [allDoctors, setAllDoctors] = useState<any[]>([]);
@@ -457,6 +470,17 @@ export default function IpDashboard() {
       {/* ── Sub Navigation Strip (Only Real Functional Tabs) ─────────────────────────── */}
       <div className="bg-[#f1f5f9] border-b border-slate-300 px-4 pt-1 flex items-center justify-between text-xs shrink-0 overflow-x-auto">
         <div className="flex items-center gap-1">
+          {/* 0. New Admission (hidden for Nurse) */}
+          {!isNurse && canCreateAdmission && (
+            <Link
+              href={isReceptionist ? '/ip/admissions/new?returnUrl=/dashboard' : '/ip/admissions/new?returnUrl=/ip/dashboard'}
+              className="px-3.5 py-2 transition-all text-xs cursor-pointer font-bold whitespace-nowrap flex items-center gap-1.5 text-slate-700 hover:text-slate-900 bg-transparent hover:bg-slate-200/50"
+            >
+              <UserPlus size={13} className="text-teal-600" />
+              <span>New Admission</span>
+            </Link>
+          )}
+
           {/* 1. All Active Inpatients */}
           <button
             type="button"
@@ -576,22 +600,6 @@ export default function IpDashboard() {
             >
               <Building size={13} />
               <span>Ward & Beds Occupancy</span>
-            </button>
-          )}
-
-          {/* 8. Consultant Bedside Visits Master Register */}
-          {!isDoc && (
-            <button
-              type="button"
-              onClick={() => handleTabChange('consultant-visits')}
-              className={`px-3.5 py-2 transition-all text-xs cursor-pointer font-bold whitespace-nowrap flex items-center gap-1.5 ${
-                viewMode === 'consultant-visits'
-                  ? 'border-t-2 border-[#ea580c] bg-white text-[#ea580c] border-x border-slate-300 -mb-[1px] z-10 shadow-2xs'
-                  : 'text-slate-700 hover:text-slate-900 bg-transparent hover:bg-slate-200/50'
-              }`}
-            >
-              <Stethoscope size={13} className={viewMode === 'consultant-visits' ? 'text-[#ea580c]' : 'text-teal-700'} />
-              <span>Consultant Visits</span>
             </button>
           )}
         </div>
@@ -957,18 +965,10 @@ export default function IpDashboard() {
                           {admission.patient.gender ? admission.patient.gender.charAt(0).toUpperCase() : '—'}
                         </td>
 
-                        {/* 7. Requested By (Attending Doctor with clickable ✏️) */}
+                        {/* 7. Requested By (Attending Doctor) */}
                         <td className="px-3 py-2 text-xs">
                           <div className="flex items-center gap-1.5 text-slate-800 font-semibold">
                             <span>Dr. {admission.doctor ? `${admission.doctor.firstName} ${admission.doctor.lastName}` : 'Unassigned'}</span>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditModal(admission)}
-                              className="text-amber-600 hover:text-amber-700 hover:scale-110 p-0.5 rounded transition cursor-pointer"
-                              title="Edit Doctor & Admission Details"
-                            >
-                              ✏️
-                            </button>
                           </div>
                           {admission.doctor?.specialization && (
                             <div className="text-[10px] text-slate-500 font-normal">
@@ -982,7 +982,7 @@ export default function IpDashboard() {
                           <span>IP</span>
                         </td>
 
-                        {/* 9. IP Type (with clickable ✏️) */}
+                        {/* 9. IP Type */}
                         <td className="px-2.5 py-2 whitespace-nowrap text-xs">
                           <div className="inline-flex items-center gap-1.5 text-slate-800 font-medium">
                             {(() => {
@@ -1018,14 +1018,6 @@ export default function IpDashboard() {
                                 </span>
                               );
                             })()}
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditModal(admission)}
-                              className="text-amber-600 hover:text-amber-700 hover:scale-110 p-0.5 rounded transition cursor-pointer"
-                              title="Edit Admission Type"
-                            >
-                              ✏️
-                            </button>
                           </div>
                         </td>
 

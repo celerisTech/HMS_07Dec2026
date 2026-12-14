@@ -74,12 +74,21 @@ export default function MonitoringFormsView({
     });
   };
 
+  const autoAddedTodayRef = React.useRef<string>('');
   useEffect(() => {
     if (code === 'RH/010') {
+      const nowStr = getHospitalCurrentTime();
+      const todayStr = formatDate(new Date());
+      const defaultSign = data.nurseSign || defaultStaffName || 'Staff RN';
+      const isRowEmpty = (r: any) =>
+        !String(r?.temp || '').trim() &&
+        !String(r?.pulse || '').trim() &&
+        !String(r?.bp || '').trim() &&
+        !String(r?.spo2 || '').trim() &&
+        !String(r?.rr || '').trim() &&
+        !String(r?.gcs || '').trim();
+
       if (!data.observations || !Array.isArray(data.observations) || data.observations.length === 0) {
-        const nowStr = getHospitalCurrentTime();
-        const todayStr = formatDate(new Date());
-        const defaultSign = data.nurseSign || defaultStaffName || 'Staff RN';
         const initialRow = {
           date: todayStr,
           time: nowStr,
@@ -104,6 +113,48 @@ export default function MonitoringFormsView({
           }
           return prev;
         });
+      } else if (data.observations.length === 1 && isRowEmpty(data.observations[0])) {
+        const onlyRow = data.observations[0];
+        if (onlyRow.date !== todayStr || !onlyRow.time) {
+          setData(prev => {
+            const obs = Array.isArray(prev.observations) ? prev.observations : [];
+            if (obs.length === 1 && isRowEmpty(obs[0]) && (obs[0].date !== todayStr || !obs[0].time)) {
+              return {
+                ...prev,
+                observations: [{ ...obs[0], date: todayStr, time: nowStr }]
+              };
+            }
+            return prev;
+          });
+        }
+      } else {
+        const hasTodayRow = data.observations.some((r: any) => String(r?.date || '').trim() === todayStr);
+        if (!hasTodayRow && autoAddedTodayRef.current !== todayStr) {
+          autoAddedTodayRef.current = todayStr;
+          const todayBlankRow = {
+            date: todayStr,
+            time: nowStr,
+            temp: '',
+            temperature: '',
+            pulse: '',
+            bp: '',
+            bloodPressure: '',
+            spo2: '',
+            spO2: '',
+            rr: '',
+            respiratoryRate: '',
+            urine: '',
+            urineOutput: '',
+            gcs: '',
+            nurseSign: defaultSign,
+            staffSignature: defaultSign,
+          };
+          setData(prev => {
+            const obs = Array.isArray(prev.observations) ? prev.observations : [];
+            if (obs.some((r: any) => String(r?.date || '').trim() === todayStr)) return prev;
+            return { ...prev, observations: [...obs, todayBlankRow] };
+          });
+        }
       }
     }
   }, [code, data.observations, data.nurseSign, defaultStaffName, setData]);
@@ -135,21 +186,45 @@ export default function MonitoringFormsView({
       const drugChartMeds: any[] = savedFormsMap['RH/012']?.parsedData?.medications || [];
       const stoppedMeds = drugChartMeds.filter((m: any) => m.status === 'STOPPED' || m.stoppedReason);
 
+      const formatBpAutoSlash = (raw: string, prevRaw: string) => {
+        const cleaned = raw.replace(/[^\d/]/g, '');
+        // Allow user to backspace over '/' cleanly
+        if (prevRaw.endsWith('/') && cleaned === prevRaw.slice(0, -1)) {
+          return cleaned;
+        }
+        if (cleaned.includes('/')) {
+          const [sys, ...rest] = cleaned.split('/');
+          return `${sys.slice(0, 3)}/${rest.join('').slice(0, 3)}`;
+        }
+        const digits = cleaned.slice(0, 6);
+        if (digits.length <= 3) {
+          // If 3 digits starting with 4-9 (e.g. 906 -> 90/6), split after 2 digits
+          if (digits.length === 3 && Number(digits[0]) >= 4) {
+            return `${digits.slice(0, 2)}/${digits.slice(2)}`;
+          }
+          return digits;
+        }
+        // 4+ digits: split at 2 if starts with 4-9 (e.g. 9060 -> 90/60), else at 3 (e.g. 12080 -> 120/80)
+        const splitIdx = Number(digits[0]) >= 4 ? 2 : 3;
+        return `${digits.slice(0, splitIdx)}/${digits.slice(splitIdx, splitIdx + 3)}`;
+      };
+
       const handleUpdateObs = (idx: number, field: string, val: any) => {
         const next = [...observations];
         const currentRow = next[idx] || {};
+        const finalVal = field === 'bp' ? formatBpAutoSlash(String(val ?? ''), String(currentRow.bp ?? '')) : val;
         const updatedRow = {
           ...currentRow,
           date: currentRow.date !== undefined ? currentRow.date : formatDate(new Date()),
-          [field]: val
+          [field]: finalVal
         };
         // Sync canonical aliases so both data-entry and PDF generator read consistent values
-        if (field === 'temp') updatedRow.temperature = val;
-        if (field === 'bp') updatedRow.bloodPressure = val;
-        if (field === 'spo2') updatedRow.spO2 = val;
-        if (field === 'rr') updatedRow.respiratoryRate = val;
-        if (field === 'urine') updatedRow.urineOutput = val;
-        if (field === 'nurseSign') updatedRow.staffSignature = val;
+        if (field === 'temp') updatedRow.temperature = finalVal;
+        if (field === 'bp') updatedRow.bloodPressure = finalVal;
+        if (field === 'spo2') updatedRow.spO2 = finalVal;
+        if (field === 'rr') updatedRow.respiratoryRate = finalVal;
+        if (field === 'urine') updatedRow.urineOutput = finalVal;
+        if (field === 'nurseSign') updatedRow.staffSignature = finalVal;
         next[idx] = updatedRow;
         updateField('observations', next);
       };
@@ -316,8 +391,8 @@ export default function MonitoringFormsView({
                           <div>
                             <input
                               type="text"
-                              placeholder="98.4"
-                              className={`w-full px-2 py-1.5 bg-white border rounded text-xs text-center font-medium transition ${
+                              placeholder="e.g. 98.4"
+                              className={`w-full px-2 py-1.5 bg-white border rounded text-xs text-center font-medium placeholder:text-slate-300 placeholder:font-normal transition ${
                                 !tempVal.isValid
                                   ? 'border-red-500 bg-red-50 text-red-900 ring-1 ring-red-400'
                                   : 'border-slate-300 text-slate-900 focus:border-teal-600'
@@ -340,8 +415,8 @@ export default function MonitoringFormsView({
                           <div>
                             <input
                               type="text"
-                              placeholder="76"
-                              className={`w-full px-2 py-1.5 bg-white border rounded text-xs text-center font-bold transition ${
+                              placeholder="e.g. 76"
+                              className={`w-full px-2 py-1.5 bg-white border rounded text-xs text-center font-bold placeholder:text-slate-300 placeholder:font-normal transition ${
                                 !pulseVal.isValid
                                   ? 'border-red-500 bg-red-50 text-red-900 ring-1 ring-red-400'
                                   : 'border-slate-300 text-teal-800 focus:border-teal-600'
@@ -364,8 +439,8 @@ export default function MonitoringFormsView({
                           <div>
                             <input
                               type="text"
-                              placeholder="120/80"
-                              className={`w-full px-2.5 py-1.5 bg-white border rounded text-xs text-center font-bold transition ${
+                              placeholder="e.g. 120/80"
+                              className={`w-full px-2.5 py-1.5 bg-white border rounded text-xs text-center font-bold placeholder:text-slate-300 placeholder:font-normal transition ${
                                 !bpVal.isValid
                                   ? 'border-red-500 bg-red-50 text-red-900 ring-1 ring-red-400'
                                   : 'border-slate-300 text-slate-900 focus:border-teal-600'
@@ -388,8 +463,8 @@ export default function MonitoringFormsView({
                           <div>
                             <input
                               type="text"
-                              placeholder="99"
-                              className={`w-full px-2 py-1.5 bg-white border rounded text-xs text-center font-bold transition ${
+                              placeholder="e.g. 99"
+                              className={`w-full px-2 py-1.5 bg-white border rounded text-xs text-center font-bold placeholder:text-slate-300 placeholder:font-normal transition ${
                                 !spo2Val.isValid
                                   ? 'border-red-500 bg-red-50 text-red-900 ring-1 ring-red-400'
                                   : 'border-slate-300 text-blue-800 focus:border-teal-600'
@@ -412,8 +487,8 @@ export default function MonitoringFormsView({
                           <div>
                             <input
                               type="text"
-                              placeholder="18"
-                              className={`w-full px-2 py-1.5 bg-white border rounded text-xs text-center font-medium transition ${
+                              placeholder="e.g. 18"
+                              className={`w-full px-2 py-1.5 bg-white border rounded text-xs text-center font-medium placeholder:text-slate-300 placeholder:font-normal transition ${
                                 !rrVal.isValid
                                   ? 'border-red-500 bg-red-50 text-red-900 ring-1 ring-red-400'
                                   : 'border-slate-300 text-slate-800 focus:border-teal-600'
@@ -436,8 +511,8 @@ export default function MonitoringFormsView({
                           <div>
                             <input
                               type="text"
-                              placeholder="15"
-                              className={`w-full px-2 py-1.5 bg-white border rounded text-xs text-center font-bold transition ${
+                              placeholder="e.g. 15"
+                              className={`w-full px-2 py-1.5 bg-white border rounded text-xs text-center font-bold placeholder:text-slate-300 placeholder:font-normal transition ${
                                 !gcsVal.isValid
                                   ? 'border-red-500 bg-red-50 text-red-900 ring-1 ring-red-400'
                                   : 'border-slate-300 text-emerald-800 focus:border-teal-600'

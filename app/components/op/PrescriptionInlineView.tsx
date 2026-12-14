@@ -1,4 +1,4 @@
-'use client';
+-'use client';
 
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { toast } from 'sonner';
@@ -103,7 +103,7 @@ const createBlankRow = (): DraftEntryRow => ({
   night: '0',
   quickFreq: '',
   foodTiming: 'After Food',
-  durationNum: '0',
+  durationNum: '',
   durationUnit: 'Days',
   notes: '',
   showDropdown: false,
@@ -175,6 +175,8 @@ export default function PrescriptionInlineView({
   const [showSavePackageModal, setShowSavePackageModal] = useState(false);
   const [newPackageName, setNewPackageName] = useState('');
   const [favoriteSearch, setFavoriteSearch] = useState('');
+  const [activeMedIndex, setActiveMedIndex] = useState<Record<string, number>>({});
+  const medOptionRefs = useRef<Record<string, (HTMLDivElement | null)[]>>({});
 
   // Pharmacy Bills State
   const [pharmacyBills, setPharmacyBills] = useState<any[]>([]);
@@ -457,8 +459,6 @@ export default function PrescriptionInlineView({
   const [ivFluidVolume, setIvFluidVolume] = useState('');
   const [ivFluidRate, setIvFluidRate] = useState('');
   const [ivFluidAdditives, setIvFluidAdditives] = useState('');
-  const [ivFluidQty, setIvFluidQty] = useState('1');
-  const [ivFluidAmount, setIvFluidAmount] = useState('');
   const [selectedIvMed, setSelectedIvMed] = useState<any>(null);
   const [showIvDropdown, setShowIvDropdown] = useState(false);
   const [savingIvFluid, setSavingIvFluid] = useState(false);
@@ -1115,26 +1115,16 @@ function PencilEditIcon({ onClick, title = 'Edit' }: { onClick?: () => void; tit
     const finalVolume = (preset?.totalVolume ?? ivFluidVolume).trim() || '500 ml';
     const finalRate = (preset?.rateMlHr ?? ivFluidRate).trim() || '75 ml/hr';
     const finalAdditives = (preset?.additives ?? ivFluidAdditives).trim() || 'Nil';
-    const qtyNum = preset ? 1 : Math.max(1, parseInt(ivFluidQty || '1', 10) || 1);
 
     if (!finalName) {
       toast.error('Please enter or select an IV Fluid / Blood product name');
       return;
     }
 
-    // Resolve unit price from Pharmacy Catalog if not explicitly entered
-    let unitPrice = 0;
     const matchedCatalog = selectedIvMed || masterMedicines.find((m: any) =>
       (m.itemName || '').toLowerCase() === finalName.toLowerCase() ||
       (m.genericName || '').toLowerCase() === finalName.toLowerCase()
     );
-    if (matchedCatalog) {
-      unitPrice = Number(matchedCatalog.saleRate || matchedCatalog.sale_rate || matchedCatalog.mrp || 0);
-    }
-    const explicitAmount = !preset && ivFluidAmount.trim() !== '' ? parseFloat(ivFluidAmount) : NaN;
-    const finalCost = !isNaN(explicitAmount) && explicitAmount >= 0
-      ? explicitAmount
-      : (unitPrice > 0 ? unitPrice * qtyNum : undefined);
 
     const newIvItem: MedicineItem = {
       id: `iv-draft-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1149,10 +1139,10 @@ function PencilEditIcon({ onClick, title = 'Edit' }: { onClick?: () => void; tit
       duration: 'IV Fluid',
       beforeAfterFood: 'N/A',
       laterality: 'N/A',
-      instruction: `[IV_FLUID] Volume: ${finalVolume} | Rate: ${finalRate} | Qty: ${qtyNum} | Additives: ${finalAdditives}`,
-      notes: `Additives: ${finalAdditives} | Qty: ${qtyNum}${finalCost ? ` | ₹${finalCost.toFixed(2)}` : ''}`,
-      quantity: qtyNum,
-      cost: finalCost,
+      instruction: `[IV_FLUID] Volume: ${finalVolume} | Rate: ${finalRate} | Additives: ${finalAdditives}`,
+      notes: `Additives: ${finalAdditives}`,
+      quantity: 1,
+      cost: undefined,
       itemId: matchedCatalog?.id,
     };
 
@@ -1165,8 +1155,6 @@ function PencilEditIcon({ onClick, title = 'Edit' }: { onClick?: () => void; tit
       setIvFluidVolume('');
       setIvFluidRate('');
       setIvFluidAdditives('');
-      setIvFluidQty('1');
-      setIvFluidAmount('');
       setSelectedIvMed(null);
     }
     toast.success(`Added ${finalName} to Prescription. Click "Send To Pharmacy" to confirm.`);
@@ -1230,7 +1218,7 @@ function PencilEditIcon({ onClick, title = 'Edit' }: { onClick?: () => void; tit
                 route: it.isIvFluid ? 'IV' : (it.type === 'Injection' ? 'IV' : (it.type === 'IV Infusion' ? 'IV Infusion' : (it.type || 'ORAL'))),
                 quantity: it.quantity,
                 itemId: it.itemId,
-                cost: it.cost,
+                cost: it.isIvFluid ? null : it.cost,
                 notes: it.instruction || it.notes || '',
                 prescribedBy: admission?.doctor ? `Dr. ${admission.doctor.firstName} ${admission.doctor.lastName}` : 'Attending Doctor'
               })
@@ -1249,6 +1237,29 @@ function PencilEditIcon({ onClick, title = 'Edit' }: { onClick?: () => void; tit
         }
 
         if (savedCount > 0) {
+          if (sentToPharmacy) {
+            try {
+              await fetch(`/api/ip/admissions/${admissionId}/send-to-pharmacy`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  items: newItemsToSave.map((it) => ({
+                    medicineName: it.name,
+                    dosage: it.dosage,
+                    route: it.route || it.type || 'PO',
+                    frequency: it.isIvFluid ? 'IV_FLUID' : it.frequency,
+                    duration: it.isIvFluid ? 'IV Fluid' : it.duration,
+                    quantity: it.quantity,
+                    beforeAfterFood: it.beforeAfterFood,
+                    instructions: it.instruction || it.notes || 'IP Billing',
+                  })),
+                  advice: adviceText || '',
+                }),
+              });
+            } catch (pharmaErr) {
+              console.warn('Could not sync IP prescription to pharmacy billing queue:', pharmaErr);
+            }
+          }
           if (draftStorageKey && typeof window !== 'undefined') {
             try { localStorage.removeItem(draftStorageKey); } catch {}
           }
@@ -1622,8 +1633,61 @@ function PencilEditIcon({ onClick, title = 'Edit' }: { onClick?: () => void; tit
                       value={row.genericName}
                       onChange={(e) => {
                         updateRow(row.id, { genericName: e.target.value, showDropdown: true });
+                        setActiveMedIndex((prev) => ({ ...prev, [row.id]: 0 }));
                       }}
-                      onFocus={() => updateRow(row.id, { showDropdown: true })}
+                      onFocus={() => {
+                        updateRow(row.id, { showDropdown: true });
+                        setActiveMedIndex((prev) => ({ ...prev, [row.id]: prev[row.id] ?? 0 }));
+                      }}
+                      onKeyDown={(e) => {
+                        const matches = getCatalogMatches(row.genericName);
+                        if (!row.showDropdown) {
+                          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            updateRow(row.id, { showDropdown: true });
+                            setActiveMedIndex((prev) => ({ ...prev, [row.id]: 0 }));
+                          }
+                          return;
+                        }
+                        if (e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          if (matches.length === 0) return;
+                          const curr = activeMedIndex[row.id] ?? -1;
+                          const nextIdx = curr < matches.length - 1 ? curr + 1 : 0;
+                          setActiveMedIndex((prev) => ({ ...prev, [row.id]: nextIdx }));
+                          medOptionRefs.current[row.id]?.[nextIdx]?.scrollIntoView({ block: 'nearest' });
+                        } else if (e.key === 'ArrowUp') {
+                          e.preventDefault();
+                          if (matches.length === 0) return;
+                          const curr = activeMedIndex[row.id] ?? 0;
+                          const nextIdx = curr > 0 ? curr - 1 : matches.length - 1;
+                          setActiveMedIndex((prev) => ({ ...prev, [row.id]: nextIdx }));
+                          medOptionRefs.current[row.id]?.[nextIdx]?.scrollIntoView({ block: 'nearest' });
+                        } else if (e.key === 'Enter' && matches.length > 0) {
+                          e.preventDefault();
+                          const idx = activeMedIndex[row.id] ?? 0;
+                          const item = matches[idx] || matches[0];
+                          if (item) {
+                            const generic = item.genericName || item.itemName || item.name || '';
+                            const brand = item.itemName || item.name || '';
+                            const match = (brand + ' ' + generic).match(/(\d+\s*(?:mg|g|ml|mcg|%))/i);
+                            const lower = (brand + ' ' + (item.category || '')).toLowerCase();
+                            let autoRoute: 'PO' | 'IV' | 'IM' | 'SC' | 'ID' | 'PN' = 'PO';
+                            if (lower.includes('iv') || lower.includes('infusion')) autoRoute = 'IV';
+                            else if (lower.includes('inj')) autoRoute = 'IM';
+                            updateRow(row.id, {
+                              genericName: generic,
+                              name: brand,
+                              dosage: match && !row.dosage ? match[1] : (row.dosage || '1 Tab'),
+                              route: autoRoute,
+                              showDropdown: false,
+                            });
+                          }
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          updateRow(row.id, { showDropdown: false });
+                        }
+                      }}
                       disabled={!canEdit}
                       placeholder="Search Generic Name (e.g. Paracetamol...)"
                       className={`w-full border border-slate-300 rounded pl-2.5 py-1.5 text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-teal-600 font-medium bg-white ${
@@ -1668,10 +1732,18 @@ function PencilEditIcon({ onClick, title = 'Edit' }: { onClick?: () => void; tit
                           No matches found. Enter custom generic medication.
                         </div>
                       ) : (
-                        getCatalogMatches(row.genericName).map((item: any) => (
+                        getCatalogMatches(row.genericName).map((item: any, idx: number) => {
+                          const isActive = (activeMedIndex[row.id] ?? 0) === idx;
+                          return (
                           <div
                             key={item.id}
-                            onClick={() => {
+                            ref={(el) => {
+                              if (!medOptionRefs.current[row.id]) medOptionRefs.current[row.id] = [];
+                              medOptionRefs.current[row.id][idx] = el;
+                            }}
+                            onMouseEnter={() => setActiveMedIndex((prev) => ({ ...prev, [row.id]: idx }))}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
                               const generic = item.genericName || item.itemName || item.name || '';
                               const brand = item.itemName || item.name || '';
                               const match = (brand + ' ' + generic).match(/(\d+\s*(?:mg|g|ml|mcg|%))/i);
@@ -1688,7 +1760,11 @@ function PencilEditIcon({ onClick, title = 'Edit' }: { onClick?: () => void; tit
                                 showDropdown: false,
                               });
                             }}
-                            className="p-1.5 hover:bg-teal-50 cursor-pointer flex items-center justify-between text-xs transition-colors"
+                            className={`p-1.5 cursor-pointer flex items-center justify-between text-xs transition-colors ${
+                              isActive
+                                ? 'bg-teal-50 border-l-2 border-l-teal-600'
+                                : 'hover:bg-teal-50'
+                            }`}
                           >
                             <div>
                               <p className="font-bold text-slate-900 text-[11px]">{item.genericName || item.itemName}</p>
@@ -1706,7 +1782,8 @@ function PencilEditIcon({ onClick, title = 'Edit' }: { onClick?: () => void; tit
                               )}
                             </div>
                           </div>
-                        ))
+                          );
+                        })
                       )}
                     </div>
                   )}
@@ -1843,9 +1920,15 @@ function PencilEditIcon({ onClick, title = 'Edit' }: { onClick?: () => void; tit
                         <input
                           type="number"
                           min="0"
+                          placeholder="0"
                           value={row.durationNum}
-                          onChange={(e) => updateRow(row.id, { durationNum: e.target.value || '0' })}
-                          className="w-12 bg-white border border-slate-300 rounded px-1.5 py-1 text-xs text-center font-bold"
+                          onFocus={(e) => e.target.select()}
+                          onChange={(e) =>
+                            updateRow(row.id, {
+                              durationNum: e.target.value.replace(/^0+(?=\d)/, ''),
+                            })
+                          }
+                          className="w-12 bg-white border border-slate-300 rounded px-1.5 py-1 text-xs text-center font-bold placeholder:text-slate-400"
                         />
                         <select
                           value={row.durationUnit}
@@ -1972,7 +2055,7 @@ function PencilEditIcon({ onClick, title = 'Edit' }: { onClick?: () => void; tit
 
           {canEdit && (
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end bg-white p-3 rounded border border-sky-200">
-              <div className="sm:col-span-4 relative">
+              <div className="sm:col-span-6 relative">
                 <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Fluid / Blood Product Name *</label>
                 <div className="relative flex items-center">
                   <input
@@ -1998,8 +2081,6 @@ function PencilEditIcon({ onClick, title = 'Edit' }: { onClick?: () => void; tit
                         setIvFluidVolume('');
                         setIvFluidRate('');
                         setIvFluidAdditives('');
-                        setIvFluidQty('1');
-                        setIvFluidAmount('');
                         setShowIvDropdown(false);
                       }}
                       className="absolute right-2 text-slate-400 hover:text-rose-600 cursor-pointer"
@@ -2052,7 +2133,6 @@ function PencilEditIcon({ onClick, title = 'Edit' }: { onClick?: () => void; tit
                     <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-slate-300 rounded shadow-lg z-50 max-h-52 overflow-y-auto divide-y divide-slate-100">
                       {catalogMatches.map((m: any) => {
                         const rate = Number(m.saleRate || m.sale_rate || m.mrp || 0);
-                        const qtyNum = Math.max(1, parseInt(ivFluidQty || '1', 10) || 1);
                         return (
                           <div
                             key={`cat-${m.id}`}
@@ -2065,7 +2145,6 @@ function PencilEditIcon({ onClick, title = 'Edit' }: { onClick?: () => void; tit
                               setIvFluidVolume(defaults.totalVolume);
                               setIvFluidRate(defaults.rateMlHr);
                               setIvFluidAdditives(defaults.additives);
-                              setIvFluidAmount(rate > 0 ? String((rate * qtyNum).toFixed(2)) : '');
                               setShowIvDropdown(false);
                             }}
                             className="p-2 hover:bg-sky-50 text-xs cursor-pointer flex items-center justify-between gap-2"
@@ -2092,7 +2171,6 @@ function PencilEditIcon({ onClick, title = 'Edit' }: { onClick?: () => void; tit
                             setIvFluidVolume(f.totalVolume);
                             setIvFluidRate(f.rateMlHr);
                             setIvFluidAdditives(f.additives);
-                            setIvFluidAmount('');
                             setShowIvDropdown(false);
                           }}
                           className="p-2 hover:bg-sky-50 text-xs cursor-pointer flex items-center justify-between gap-2"
@@ -2128,37 +2206,6 @@ function PencilEditIcon({ onClick, title = 'Edit' }: { onClick?: () => void; tit
                   onChange={(e) => setIvFluidRate(e.target.value)}
                   placeholder="e.g. 75 ml/hr"
                   className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs font-medium bg-white focus:outline-none focus:border-sky-500"
-                />
-              </div>
-              <div className="sm:col-span-1">
-                <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Qty</label>
-                <input
-                  type="number"
-                  min="1"
-                  value={ivFluidQty}
-                  onChange={(e) => {
-                    const nextQ = e.target.value;
-                    setIvFluidQty(nextQ);
-                    if (selectedIvMed) {
-                      const rate = Number(selectedIvMed.saleRate || selectedIvMed.sale_rate || selectedIvMed.mrp || 0);
-                      const qNum = Math.max(1, parseInt(nextQ || '1', 10) || 1);
-                      if (rate > 0) setIvFluidAmount(String((rate * qNum).toFixed(2)));
-                    }
-                  }}
-                  className="w-full px-2 py-1.5 border border-slate-300 rounded text-xs font-bold text-center bg-white focus:outline-none focus:border-sky-500"
-                />
-              </div>
-              <div className="sm:col-span-1">
-                <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Amt (₹)</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={ivFluidAmount}
-                  onChange={(e) => setIvFluidAmount(e.target.value)}
-                  placeholder="Auto"
-                  className="w-full px-2 py-1.5 border border-slate-300 rounded text-xs font-mono font-bold bg-white focus:outline-none focus:border-sky-500"
-                  title="Auto-fetched from Pharmacy Catalog, or enter custom amount"
                 />
               </div>
               <div className="sm:col-span-2">

@@ -225,7 +225,7 @@ function AdmissionDetailsContent({ params }: { params: { id: string } }) {
 
   const fetchAdmission = useCallback(async () => {
     try {
-      const res = await fetch(`/api/ip/admissions/${params.id}`);
+      const res = await fetch(`/api/ip/admissions/${params.id}?fresh=true`, { cache: 'no-store' });
       if (!res.ok) throw new Error('Failed to fetch admission details');
       const data = await res.json();
       setAdmission(data);

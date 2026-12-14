@@ -894,7 +894,7 @@ export default function PackagesPage() {
                                             <div className="text-right">
                                                 <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Agreed Price</span>
                                                 <span className="font-mono text-xl font-black text-rose-700 block">
-                                                    ₹{Number(pkg.packagePrice).toLocaleString()}
+                                                    ₹{Number(pkg.packagePrice).toLocaleString('en-IN')}
                                                 </span>
                                             </div>
                                         </div>
@@ -911,7 +911,7 @@ export default function PackagesPage() {
                                             <div className="p-2 text-center">
                                                 <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Medicines</span>
                                                 <span className="font-bold text-slate-800">
-                                                    {Number(pkg.includedMedicinesLimit) > 0 ? `₹${Number(pkg.includedMedicinesLimit).toLocaleString()}` : 'Routine'}
+                                                    {Number(pkg.includedMedicinesLimit) > 0 ? `₹${Number(pkg.includedMedicinesLimit).toLocaleString('en-IN')}` : 'Routine'}
                                                 </span>
                                                 <span className="text-[10px] text-emerald-600 block font-semibold">Included</span>
                                             </div>
@@ -1019,7 +1019,7 @@ export default function PackagesPage() {
                                             </div>
                                             <div className="text-right">
                                                 <span className="font-mono text-base font-extrabold text-blue-900 block">
-                                                    ₹{Number(pkg.price).toLocaleString()}
+                                                    ₹{Number(pkg.price).toLocaleString('en-IN')}
                                                 </span>
                                             </div>
                                         </div>
@@ -1162,7 +1162,7 @@ export default function PackagesPage() {
                                         ? (surgeryModalTab === 'MEDS' ? 'bg-white text-rose-700' : 'bg-blue-100 text-blue-800 border border-blue-300')
                                         : 'bg-slate-200 text-slate-600'
                                 }`}>
-                                    {surgeryFormData.includedMedicinesLimit ? `₹${Number(surgeryFormData.includedMedicinesLimit).toLocaleString()}` : `${selectedMedsCount}`}
+                                    {surgeryFormData.includedMedicinesLimit ? `₹${Number(surgeryFormData.includedMedicinesLimit).toLocaleString('en-IN')}` : `${selectedMedsCount}`}
                                 </span>
                             </button>
 
@@ -1374,7 +1374,7 @@ export default function PackagesPage() {
                                                                         </span>
                                                                         {w.dailyRoomCharge ? (
                                                                             <span className="font-mono text-slate-600 font-semibold">
-                                                                                ₹{Number(w.dailyRoomCharge).toLocaleString()}/day
+                                                                                ₹{Number(w.dailyRoomCharge).toLocaleString('en-IN')}/day
                                                                             </span>
                                                                         ) : null}
                                                                     </div>
@@ -1567,7 +1567,7 @@ export default function PackagesPage() {
                                                                     </p>
                                                                     {t.price && (
                                                                         <p className="text-[10px] text-slate-600 font-mono">
-                                                                            Ref: ₹{Number(t.price).toLocaleString()}
+                                                                            Ref: ₹{Number(t.price).toLocaleString('en-IN')}
                                                                         </p>
                                                                     )}
                                                                 </div>
@@ -1647,7 +1647,7 @@ export default function PackagesPage() {
                                                                 : 'bg-white text-slate-800 border-slate-300 hover:bg-blue-100/60'
                                                         }`}
                                                     >
-                                                        {amt === 0 ? 'Unlimited (₹0)' : `₹${amt.toLocaleString()}`}
+                                                        {amt === 0 ? 'Unlimited (₹0)' : `₹${amt.toLocaleString('en-IN')}`}
                                                     </button>
                                                 ))}
                                                 <div className="flex items-center gap-1.5 ml-2">
@@ -1744,7 +1744,7 @@ export default function PackagesPage() {
                                                                         <div className="flex items-center gap-3 shrink-0">
                                                                             {m.saleRate && (
                                                                                 <span className="text-xs font-bold text-emerald-700">
-                                                                                    ₹{Number(m.saleRate).toLocaleString()}
+                                                                                    ₹{Number(m.saleRate).toLocaleString('en-IN')}
                                                                                 </span>
                                                                             )}
                                                                             {m.currentStock !== undefined && (
@@ -1836,7 +1836,7 @@ export default function PackagesPage() {
                                                                     <div className="flex items-center gap-3 shrink-0">
                                                                         {medDetail?.saleRate && (
                                                                             <span className="text-xs font-bold text-emerald-700">
-                                                                                ₹{Number(medDetail.saleRate).toLocaleString()}
+                                                                                ₹{Number(medDetail.saleRate).toLocaleString('en-IN')}
                                                                             </span>
                                                                         )}
                                                                         <button
@@ -1990,7 +1990,7 @@ export default function PackagesPage() {
                                         Stay: <b>{surgeryFormData.includedDays} Days</b> ({surgeryFormData.includedRoomType})
                                     </span>
                                     <span className="px-2 py-0.5 bg-amber-100 text-amber-900 border border-amber-300">
-                                        Meds: <b>{surgeryFormData.includedMedicinesLimit ? `₹${Number(surgeryFormData.includedMedicinesLimit).toLocaleString()}` : 'Unlimited'}</b>
+                                        Meds: <b>{surgeryFormData.includedMedicinesLimit ? `₹${Number(surgeryFormData.includedMedicinesLimit).toLocaleString('en-IN')}` : 'Unlimited'}</b>
                                     </span>
                                     <span className="px-2 py-0.5 bg-emerald-100 text-emerald-900 border border-emerald-300">
                                         <b>{currentInclusionsList.length}</b> Inclusions

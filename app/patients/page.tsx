@@ -197,15 +197,15 @@ export default function PatientsPage() {
       {/* ── Sub Navigation Strip matching Manage OP ── */}
       <div className="bg-[#f1f5f9] border-b border-slate-300 px-4 pt-1 flex items-center justify-between text-xs shrink-0">
         <div className="flex items-center gap-1">
-          <span className="px-4 py-1.5 border-t-2 border-[#ea580c] bg-white text-[#ea580c] border-x border-slate-300 -mb-[1px] font-semibold shadow-2xs">
-            Patient Directory
-          </span>
           <Link
             href="/patients/new?returnUrl=/patients"
             className="px-4 py-1.5 text-slate-700 hover:text-slate-900 bg-transparent hover:bg-slate-200/50 font-medium transition-colors"
           >
             Patient Registration
           </Link>
+          <span className="px-4 py-1.5 border-t-2 border-[#ea580c] bg-white text-[#ea580c] border-x border-slate-300 -mb-[1px] font-semibold shadow-2xs">
+            Patient Directory
+          </span>
         </div>
       </div>
 

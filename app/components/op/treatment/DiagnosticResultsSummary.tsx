@@ -1,14 +1,15 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { Eye, FileText, Image as ImageIcon, Printer, Sparkles, X, CheckCircle2, AlertCircle } from 'lucide-react';
+import { Eye, FileText, Image as ImageIcon, Printer, Sparkles, X, CheckCircle2, AlertCircle, LayoutList } from 'lucide-react';
 import { toast } from 'sonner';
-import LabReportSheet, { generateLabReportPrintHtml, LabParameterItem } from '@/app/components/diagnostics/LabReportSheet';
+import LabReportSheet, { generateLabReportPrintHtml, printHtmlInCurrentWindow, LabParameterItem } from '@/app/components/diagnostics/LabReportSheet';
 
 interface DiagnosticResultsSummaryProps {
     diagnosticOrders: any[];
     patient: any;
+    doctorName?: string;
     onViewImage?: (url: string) => void;
     onOrderMore?: () => void;
 }
@@ -16,11 +17,13 @@ interface DiagnosticResultsSummaryProps {
 export default function DiagnosticResultsSummary({
     diagnosticOrders,
     patient,
+    doctorName,
     onViewImage,
     onOrderMore
 }: DiagnosticResultsSummaryProps) {
     const [selectedCompletedTest, setSelectedCompletedTest] = useState<any | null>(null);
     const [localExpandedImage, setLocalExpandedImage] = useState<string | null>(null);
+    const [viewMode, setViewMode] = useState<'combined' | 'list'>('combined');
 
     const handleSetExpandedImage = onViewImage || setLocalExpandedImage;
 
@@ -79,12 +82,122 @@ export default function DiagnosticResultsSummary({
         printWin.document.close();
     };
 
-    const allItems = (diagnosticOrders || []).flatMap((order: any) =>
+    const allItems = useMemo(() => (diagnosticOrders || []).flatMap((order: any) =>
         (order.items || []).map((item: any) => ({
             ...item,
             orderDate: order.orderDate || order.createdAt
         }))
+    ), [diagnosticOrders]);
+
+    const completedItems = useMemo(() =>
+        allItems.filter((item: any) => item.status !== 'CANCELLED' && (item.status === 'COMPLETED' || Boolean(item.result))),
+        [allItems]
     );
+
+    const pendingItems = useMemo(() =>
+        allItems.filter((item: any) => item.status !== 'CANCELLED' && item.status !== 'COMPLETED' && !item.result),
+        [allItems]
+    );
+
+    const combinedReport = useMemo(() => {
+        const categoryOrder = [
+            'HAEMATOLOGY', 'HEMATOLOGY', 'BIOCHEMISTRY', 'ENZYMES ASSAY', 'ELECTROLYTES',
+            'URINE ANALYSIS', 'ROUTINE PACKAGES', 'IMMUNO - SEROLOGY',
+            'COAGULATION ASSAY', 'ENDOCRINOLOGY', 'RADIOLOGY', 'IMAGING'
+        ];
+
+        const sorted = [...completedItems].sort((a, b) => {
+            const catA = String(a.scanType || '').toUpperCase();
+            const catB = String(b.scanType || '').toUpperCase();
+            const idxA = categoryOrder.findIndex(c => catA.includes(c));
+            const idxB = categoryOrder.findIndex(c => catB.includes(c));
+            const sortA = idxA >= 0 ? idxA : 999;
+            const sortB = idxB >= 0 ? idxB : 999;
+            if (sortA !== sortB) return sortA - sortB;
+            return catA.localeCompare(catB);
+        });
+
+        const params: LabParameterItem[] = [];
+        const impressions: string[] = [];
+        const findingsList: string[] = [];
+        const attachments: { title: string; url: string }[] = [];
+        let lastDept = '';
+
+        sorted.forEach((item: any) => {
+            const dept = String(item.scanType || 'LABORATORY').toUpperCase();
+            const testTitle = (item.bodyPart && item.bodyPart !== 'N/A' && item.bodyPart !== 'General' ? item.bodyPart : item.scanType || 'INVESTIGATION').toUpperCase();
+            const parsed = parseDiagnosticResult(item.result);
+
+            const itemParams: LabParameterItem[] = Array.isArray(parsed?.parameters) && parsed.parameters.length > 0
+                ? parsed.parameters
+                : (parsed
+                    ? Object.entries(parsed)
+                        .filter(([k, v]) => !['findings', 'impression', 'summary', 'attachmentUrl', 'completedDate', 'scanType', 'testName', 'patientName', 'bodyPart', 'text', 'parameters'].includes(k) && !k.endsWith('_unit') && !k.endsWith('_range') && !k.endsWith('_status') && !k.endsWith('_manualStatus') && typeof v !== 'object')
+                        .map(([k, v]) => ({
+                            name: k,
+                            value: String(v),
+                            unit: parsed[`${k}_unit`] || '',
+                            range: parsed[`${k}_range`] || 'Normal Limits',
+                            status: parsed[`${k}_status`] || 'NORMAL',
+                        }))
+                    : []);
+
+            itemParams.forEach((p, pIdx) => {
+                params.push({
+                    ...p,
+                    itemId: item.id,
+                    groupHeader: (dept !== lastDept && pIdx === 0) ? dept : undefined,
+                    testHeader: pIdx === 0 ? testTitle : undefined,
+                });
+                if (pIdx === 0 && dept !== lastDept) {
+                    lastDept = dept;
+                }
+            });
+
+            if (parsed?.impression || parsed?.summary) {
+                impressions.push(`${testTitle}: ${parsed.impression || parsed.summary}`);
+            }
+            if (parsed?.findings || parsed?.notes || parsed?.text) {
+                findingsList.push(`${testTitle}: ${parsed.findings || parsed.notes || parsed.text}`);
+            }
+            if (item.attachmentUrl) {
+                attachments.push({ title: testTitle, url: item.attachmentUrl });
+            }
+        });
+
+        const latestItem = sorted[0];
+        return {
+            parameters: params,
+            impression: impressions.join('\n'),
+            findings: findingsList.join('\n'),
+            attachments,
+            reportDate: latestItem?.updatedAt
+                ? new Date(latestItem.updatedAt).toLocaleDateString('en-GB')
+                : new Date().toLocaleDateString('en-GB'),
+        };
+    }, [completedItems]);
+
+    const handlePrintCombinedReport = () => {
+        if (combinedReport.parameters.length === 0) return;
+        const patientName = `${patient?.firstName || ''} ${patient?.lastName || ''}`.trim() || 'Patient';
+        const html = generateLabReportPrintHtml({
+            uhid: patient?.patientId || '—',
+            patientName,
+            age: patient?.age || '',
+            gender: patient?.gender || '',
+            refDoctor: doctorName || patient?.doctorName || 'Attending Doctor',
+            reportNo: completedItems[0]?.id ? String(completedItems[0].id).slice(0, 6).toUpperCase() : 'LAB',
+            reportDate: combinedReport.reportDate,
+            department: 'LABORATORY',
+            testTitle: 'CONSOLIDATED INVESTIGATION REPORT',
+            specimen: 'BLOOD',
+            parameters: combinedReport.parameters,
+            impression: combinedReport.impression,
+            findings: combinedReport.findings,
+            paperSize: 'A4',
+        });
+        printHtmlInCurrentWindow(html);
+    };
 
     if (allItems.length === 0) {
         return (
@@ -111,9 +224,12 @@ export default function DiagnosticResultsSummary({
         );
     }
 
+    const patientFullName = `${patient?.firstName || ''} ${patient?.lastName || ''}`.trim() || 'Patient';
+    const showCombined = viewMode === 'combined' && completedItems.length > 0 && combinedReport.parameters.length > 0;
+
     return (
         <div className="space-y-3 pb-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                     <h3 className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
                         <FileText size={15} className="text-teal-700" />
@@ -123,9 +239,97 @@ export default function DiagnosticResultsSummary({
                         Review completed lab reports, parameter intervals, and scanned imaging to advise targeted treatment.
                     </p>
                 </div>
+
+                {completedItems.length > 0 && (
+                    <div className="flex items-center gap-2">
+                        <div className="inline-flex rounded border border-slate-300 bg-slate-100 p-0.5 text-xs">
+                            <button
+                                type="button"
+                                onClick={() => setViewMode('combined')}
+                                className={`px-2.5 py-1 rounded font-bold transition cursor-pointer flex items-center gap-1 ${
+                                    showCombined ? 'bg-teal-700 text-white shadow-2xs' : 'text-slate-700 hover:bg-white'
+                                }`}
+                            >
+                                <FileText size={12} />
+                                <span>Combined Report ({completedItems.length})</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setViewMode('list')}
+                                className={`px-2.5 py-1 rounded font-bold transition cursor-pointer flex items-center gap-1 ${
+                                    !showCombined ? 'bg-slate-800 text-white shadow-2xs' : 'text-slate-700 hover:bg-white'
+                                }`}
+                            >
+                                <LayoutList size={12} />
+                                <span>Individual Tests ({allItems.length})</span>
+                            </button>
+                        </div>
+
+                        {showCombined && (
+                            <button
+                                type="button"
+                                onClick={handlePrintCombinedReport}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold rounded shadow-2xs transition cursor-pointer"
+                            >
+                                <Printer size={13} />
+                                <span>Print Combined Report</span>
+                            </button>
+                        )}
+                    </div>
+                )}
             </div>
 
-            {/* Clean, Properly Aligned Table for Clinical Staff (Nurses, Doctors, Receptionists) */}
+            {/* Pending Tests Notice if any are still in progress */}
+            {showCombined && pendingItems.length > 0 && (
+                <div className="bg-amber-50 border border-amber-200 rounded px-3 py-2 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                        <strong>Pending / In-Progress ({pendingItems.length}):</strong>{' '}
+                        {pendingItems.map((i: any) => i.bodyPart && i.bodyPart !== 'N/A' ? i.bodyPart : i.scanType).join(', ')}
+                    </span>
+                </div>
+            )}
+
+            {showCombined ? (
+                <div className="border border-slate-300 rounded-lg overflow-hidden bg-white shadow-xs">
+                    <LabReportSheet
+                        uhid={patient?.patientId || '—'}
+                        patientName={patientFullName}
+                        age={patient?.age || ''}
+                        gender={patient?.gender || ''}
+                        refDoctor={doctorName || patient?.doctorName || 'Attending Doctor'}
+                        reportNo=""
+                        reportDate={combinedReport.reportDate}
+                        department=""
+                        testTitle="CONSOLIDATED INVESTIGATION REPORT"
+                        specimen=""
+                        parameters={combinedReport.parameters}
+                        isEntryMode={false}
+                        compactSheet={true}
+                        impression={combinedReport.impression}
+                        findings={combinedReport.findings}
+                        onPrint={handlePrintCombinedReport}
+                    />
+
+                    {combinedReport.attachments.length > 0 && (
+                        <div className="p-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-bold text-slate-700 flex items-center gap-1">
+                                <ImageIcon size={13} className="text-teal-700" />
+                                Attached Scans:
+                            </span>
+                            {combinedReport.attachments.map((att, idx) => (
+                                <button
+                                    key={idx}
+                                    type="button"
+                                    onClick={() => handleSetExpandedImage(att.url)}
+                                    className="px-2.5 py-1 bg-white hover:bg-teal-50 border border-slate-300 rounded text-xs font-semibold text-teal-800 cursor-pointer"
+                                >
+                                    {att.title}
+                                </button>
+                            ))}
+                        </div>
+                    )}
+                </div>
+            ) : (
             <div className="border border-slate-300 rounded bg-white overflow-hidden shadow-2xs">
                 <table className="w-full text-xs text-left">
                     <thead className="bg-slate-50 border-b border-slate-300 font-bold text-slate-800">
@@ -240,6 +444,7 @@ export default function DiagnosticResultsSummary({
                     </tbody>
                 </table>
             </div>
+            )}
 
             {/* ── View Completed Test Report & Scans Modal ── */}
             {selectedCompletedTest && (() => {

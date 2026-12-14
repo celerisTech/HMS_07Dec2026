@@ -3,6 +3,8 @@ import { NextRequest, NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 import { prisma } from '@/lib/prisma';
 import { serverCache } from '@/lib/services/server-cache.service';
+import { getServerHospitalTimezone } from '@/lib/services/hospital-time.service';
+import { getHospitalDateParts, getHospitalDayRange, parseHospitalDate } from '@/lib/utils/time';
 
 async function _hms_GET(request: NextRequest) {
     try {
@@ -10,39 +12,29 @@ async function _hms_GET(request: NextRequest) {
         const dateParam = searchParams.get('date') || '';
         const forceFresh = searchParams.get('fresh') === 'true';
 
-        // Parse the selected date
-        let selectedDate: Date;
-        if (dateParam) {
-            const [year, month, day] = dateParam.split('-').map(Number);
-            selectedDate = new Date(year, month - 1, day);
-        } else {
-            selectedDate = new Date();
-        }
-
-        const dateKey = `${selectedDate.getFullYear()}-${String(selectedDate.getMonth() + 1).padStart(2, '0')}-${String(selectedDate.getDate()).padStart(2, '0')}`;
+        const hospitalTz = await getServerHospitalTimezone();
+        const { start: dayStart, end: dayEnd } = getHospitalDayRange(dateParam || new Date(), hospitalTz);
+        const parts = getHospitalDateParts(dayStart, hospitalTz);
+        const dateKey = `${parts.year}-${String(parts.month).padStart(2, '0')}-${String(parts.day).padStart(2, '0')}`;
 
         const payload = await serverCache.getOrSet(
-            `op:stats:${dateKey}`,
+            `op:stats:${hospitalTz}:${dateKey}`,
             async () => {
-                // Daily stats (selected date)
-                const dayStart = new Date(selectedDate);
-                dayStart.setHours(0, 0, 0, 0);
-                const dayEnd = new Date(selectedDate);
-                dayEnd.setHours(23, 59, 59, 999);
+                // Weekly stats (current week in Hospital Timezone)
+                const refUtc = new Date(Date.UTC(parts.year, parts.month - 1, parts.day));
+                const dow = refUtc.getUTCDay();
+                const weekStartUtc = new Date(Date.UTC(parts.year, parts.month - 1, parts.day - dow));
+                const weekStartStr = `${weekStartUtc.getUTCFullYear()}-${String(weekStartUtc.getUTCMonth() + 1).padStart(2, '0')}-${String(weekStartUtc.getUTCDate()).padStart(2, '0')}`;
+                const weekStart = parseHospitalDate(weekStartStr, hospitalTz)!;
+                const weekEnd = new Date(weekStart.getTime() + 7 * 86400000 - 1);
 
-                // Weekly stats (current week)
-                const weekStart = new Date(selectedDate);
-                weekStart.setDate(selectedDate.getDate() - selectedDate.getDay());
-                weekStart.setHours(0, 0, 0, 0);
-                const weekEnd = new Date(weekStart);
-                weekEnd.setDate(weekStart.getDate() + 6);
-                weekEnd.setHours(23, 59, 59, 999);
-
-                // Monthly stats (current month)
-                const monthStart = new Date(selectedDate.getFullYear(), selectedDate.getMonth(), 1);
-                monthStart.setHours(0, 0, 0, 0);
-                const monthEnd = new Date(selectedDate.getFullYear(), selectedDate.getMonth() + 1, 0);
-                monthEnd.setHours(23, 59, 59, 999);
+                // Monthly stats (current month in Hospital Timezone)
+                const monthStartStr = `${parts.year}-${String(parts.month).padStart(2, '0')}-01`;
+                const monthStart = parseHospitalDate(monthStartStr, hospitalTz)!;
+                const nextMonthUtc = new Date(Date.UTC(parts.year, parts.month, 1));
+                const nextMonthStr = `${nextMonthUtc.getUTCFullYear()}-${String(nextMonthUtc.getUTCMonth() + 1).padStart(2, '0')}-01`;
+                const nextMonthStart = parseHospitalDate(nextMonthStr, hospitalTz)!;
+                const monthEnd = new Date(nextMonthStart.getTime() - 1);
 
                 // Base filter excluding cancelled and visits still awaiting cashier payment
                 const activeFilter = {

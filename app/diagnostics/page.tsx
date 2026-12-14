@@ -104,11 +104,49 @@ const STANDARD_LAB_REFERENCES: Record<string, { unit: string; range: string; min
     'sodium': { unit: 'mEq/L', range: '135 - 145 mEq/L', min: 135, max: 145 }
 };
 
-const parseNumericRange = (rangeStr?: string): { min?: number; max?: number } => {
+interface ParamRangeBounds {
+    min?: number;
+    max?: number;
+    isTitre?: boolean;
+    strictLt?: boolean;
+    strictGt?: boolean;
+}
+
+const parseNumericRange = (rangeStr?: string): ParamRangeBounds => {
     const raw = String(rangeStr || '').replace(/,/g, '').trim();
     if (!raw) return {};
 
-    // Match "min - max" or "min to max" (handles decimals and optional units)
+    // 1. Titre / Dilution ranges like "1:20 - 1:80"
+    const titreRangeMatch = raw.match(/1\s*:\s*(\d+(?:\.\d+)?)\s*(?:-|–|—|to)\s*1\s*:\s*(\d+(?:\.\d+)?)/i);
+    if (titreRangeMatch) {
+        const min = parseFloat(titreRangeMatch[1]);
+        const max = parseFloat(titreRangeMatch[2]);
+        if (!isNaN(min) && !isNaN(max)) {
+            return { min, max, isTitre: true };
+        }
+    }
+
+    // 2. Titre upper bound like "< 1:80" or "<= 1:80"
+    const titreLtMatch = raw.match(/^(<=?|<|less\s+than)\s*1\s*:\s*(\d+(?:\.\d+)?)/i);
+    if (titreLtMatch) {
+        const op = titreLtMatch[1].toLowerCase();
+        const max = parseFloat(titreLtMatch[2]);
+        if (!isNaN(max)) {
+            return { max, isTitre: true, strictLt: op === '<' || op.includes('less') };
+        }
+    }
+
+    // 3. Titre lower bound like "> 1:80" or ">= 1:80"
+    const titreGtMatch = raw.match(/^(>=?|>|greater\s+than|more\s+than)\s*1\s*:\s*(\d+(?:\.\d+)?)/i);
+    if (titreGtMatch) {
+        const op = titreGtMatch[1].toLowerCase();
+        const min = parseFloat(titreGtMatch[2]);
+        if (!isNaN(min)) {
+            return { min, isTitre: true, strictGt: op === '>' || op.includes('greater') || op.includes('more') };
+        }
+    }
+
+    // 4. Match "min - max" or "min to max" (handles decimals and optional units)
     const rangeMatch = raw.match(/(-?\d+(?:\.\d+)?)\s*(?:-|–|—|to)\s*(-?\d+(?:\.\d+)?)/i);
     if (rangeMatch) {
         const min = parseFloat(rangeMatch[1]);
@@ -118,14 +156,14 @@ const parseNumericRange = (rangeStr?: string): { min?: number; max?: number } =>
         }
     }
 
-    // Match "< max" or "<= max"
+    // 5. Match "< max" or "<= max"
     const ltMatch = raw.match(/^(?:<=?|less\s+than)\s*(-?\d+(?:\.\d+)?)/i);
     if (ltMatch) {
         const max = parseFloat(ltMatch[1]);
         if (!isNaN(max)) return { max };
     }
 
-    // Match "> min" or ">= min"
+    // 6. Match "> min" or ">= min"
     const gtMatch = raw.match(/^(?:>=?|greater\s+than|more\s+than)\s*(-?\d+(?:\.\d+)?)/i);
     if (gtMatch) {
         const min = parseFloat(gtMatch[1]);
@@ -164,7 +202,7 @@ const resolveParamBounds = (
     rangeStr?: string,
     explicitMin?: number,
     explicitMax?: number
-): { min?: number; max?: number } => {
+): ParamRangeBounds => {
     if (explicitMin !== undefined || explicitMax !== undefined) {
         return { min: explicitMin, max: explicitMax };
     }
@@ -176,8 +214,40 @@ const resolveParamBounds = (
     return { min: std.min, max: std.max };
 };
 
-const autoEvaluateStatus = (valStr: string, min?: number, max?: number): 'NORMAL' | 'HIGH' | 'LOW' => {
-    const num = parseFloat(valStr);
+const autoEvaluateStatus = (
+    valStr: string,
+    min?: number,
+    max?: number,
+    bounds?: ParamRangeBounds
+): 'NORMAL' | 'HIGH' | 'LOW' => {
+    const trimmed = String(valStr || '').trim();
+    if (!trimmed) return 'NORMAL';
+
+    // Handle dilution / titre ratios like "1:80", "1:160", "1:8011"
+    const titreMatch = trimmed.match(/^1\s*:\s*(\d+(?:\.\d+)?)$/);
+    if (titreMatch && bounds?.isTitre) {
+        const denom = parseFloat(titreMatch[1]);
+        if (!isNaN(denom)) {
+            if (max !== undefined && (bounds.strictLt ? denom >= max : denom > max)) return 'HIGH';
+            if (min !== undefined && (bounds.strictGt ? denom <= min : denom < min)) return 'LOW';
+            return 'NORMAL';
+        }
+    }
+
+    // Handle general numeric ratios like "2:1" -> 2 / 1 = 2
+    const ratioMatch = trimmed.match(/^(-?\d+(?:\.\d+)?)\s*:\s*(-?\d+(?:\.\d+)?)$/);
+    if (ratioMatch) {
+        const a = parseFloat(ratioMatch[1]);
+        const b = parseFloat(ratioMatch[2]);
+        if (!isNaN(a) && !isNaN(b) && b !== 0) {
+            const ratioVal = bounds?.isTitre && a === 1 ? b : a / b;
+            if (max !== undefined && (bounds?.strictLt ? ratioVal >= max : ratioVal > max)) return 'HIGH';
+            if (min !== undefined && (bounds?.strictGt ? ratioVal <= min : ratioVal < min)) return 'LOW';
+            return 'NORMAL';
+        }
+    }
+
+    const num = parseFloat(trimmed.replace(/,/g, ''));
     if (isNaN(num)) return 'NORMAL';
     if (max !== undefined && num > max) return 'HIGH';
     if (min !== undefined && num < min) return 'LOW';
@@ -802,8 +872,7 @@ function DiagnosticsDashboardContent() {
             ...prev,
             [itemId]: {
                 ...(prev[itemId] || {}),
-                [`${field}_status`]: status,
-                [`${field}_manualStatus`]: true
+                [`${field}_status`]: status
             }
         }));
     };
@@ -1291,7 +1360,7 @@ function DiagnosticsDashboardContent() {
                 const bounds = resolveParamBounds(param.name, resolvedRange, param.min, param.max);
                 const existingStatus = valuesMap[`${itemKey}_status`] ||
                     (parsed?.parameters?.find((p: any) => p.name === param.name)?.status) ||
-                    autoEvaluateStatus(existingVal, bounds.min, bounds.max);
+                    autoEvaluateStatus(existingVal, bounds.min, bounds.max, bounds);
 
                 allParams.push({
                     name: param.name,
@@ -1629,9 +1698,7 @@ function DiagnosticsDashboardContent() {
                     configuredParam?.min,
                     configuredParam?.max
                 );
-                if (!current[`${field}_manualStatus`]) {
-                    next[`${field}_status`] = autoEvaluateStatus(value, bounds.min, bounds.max);
-                }
+                next[`${field}_status`] = autoEvaluateStatus(value, bounds.min, bounds.max, bounds);
             }
             return {
                 ...prev,
@@ -1643,25 +1710,30 @@ function DiagnosticsDashboardContent() {
     // Flatten items for table view
     const allItems = useMemo(() => {
         return orders.flatMap(order =>
-            (order.items || []).map((item: any) => ({
-                ...item,
-                orderDate: order.createdAt,
-                patientName: order.admission
-                    ? `${order.admission.patient.firstName} ${order.admission.patient.lastName || ''}`.trim()
-                    : `${order.patient.firstName} ${order.patient.lastName || ''}`.trim(),
-                patientId: order.admission ? order.admission.patient.patientId : order.patient.patientId,
-                actualPatientId: order.admission ? order.admission.patient.id : order.patient.id,
-                doctorName: order.admission
-                    ? `Dr. ${order.admission.doctor?.firstName || ''} ${order.admission.doctor?.lastName || ''}`.trim()
-                    : `Dr. ${order.doctor?.firstName || ''} ${order.doctor?.lastName || ''}`.trim(),
-                source: order.admissionId ? 'IP' : 'OP',
-                admissionInfo: (order.admission && (order.admission.ward || order.admission.room || order.admission.bed)) ? {
-                    ward: order.admission.ward,
-                    room: order.admission.room,
-                    bed: order.admission.bed
-                } : null,
-                notes: order.notes
-            }))
+            (order.items || []).map((item: any) => {
+                const pat = order.admission ? order.admission.patient : order.patient;
+                return {
+                    ...item,
+                    orderDate: order.createdAt,
+                    patientName: `${pat?.firstName || ''} ${pat?.lastName || ''}`.trim() || 'Patient',
+                    patientId: pat?.patientId || '',
+                    actualPatientId: pat?.id || '',
+                    patientPhone: pat?.phone || '',
+                    patientAge: pat?.age ?? null,
+                    patientGender: pat?.gender ?? null,
+                    patient: pat || null,
+                    doctorName: order.admission
+                        ? `Dr. ${order.admission.doctor?.firstName || ''} ${order.admission.doctor?.lastName || ''}`.trim()
+                        : `Dr. ${order.doctor?.firstName || ''} ${order.doctor?.lastName || ''}`.trim(),
+                    source: order.admissionId ? 'IP' : 'OP',
+                    admissionInfo: (order.admission && (order.admission.ward || order.admission.room || order.admission.bed)) ? {
+                        ward: order.admission.ward,
+                        room: order.admission.room,
+                        bed: order.admission.bed
+                    } : null,
+                    notes: order.notes
+                };
+            })
         ).filter(item => {
             if (!userPrivilege) return true;
             const allowed = getAllowedLabCategories(userPrivilege);
@@ -1752,6 +1824,7 @@ function DiagnosticsDashboardContent() {
                 item.scanType.toLowerCase().includes(q) ||
                 (item.bodyPart && String(item.bodyPart).toLowerCase().includes(q)) ||
                 String(item.patientId || '').toLowerCase().includes(q) ||
+                String(item.patientPhone || '').toLowerCase().includes(q) ||
                 item.doctorName.toLowerCase().includes(q);
 
             // Modality Department Filter
@@ -2239,7 +2312,7 @@ function DiagnosticsDashboardContent() {
                         <div className="relative">
                             <input
                                 type="text"
-                                placeholder="Search patient, MRD, test name, doctor..."
+                                placeholder="Search patient, MRD, phone, test name, doctor..."
                                 value={searchTerm}
                                 onChange={(e) => {
                                     setSearchTerm(e.target.value);
@@ -3275,11 +3348,11 @@ function DiagnosticsDashboardContent() {
                     const itemKey = `${itemId}_${field}`;
                     const matchedParam = batchParams.find((p: any) => p.itemId === itemId && p.name === field);
                     const bounds = resolveParamBounds(field, batchResults[`${itemKey}_range`] || matchedParam?.range);
-                    const autoStatus = autoEvaluateStatus(val, bounds.min, bounds.max);
+                    const autoStatus = autoEvaluateStatus(val, bounds.min, bounds.max, bounds);
                     setBatchResults(prev => ({
                         ...prev,
                         [itemKey]: val,
-                        [`${itemKey}_status`]: prev[`${itemKey}_status`] && prev[`${itemKey}_manualStatus`] ? prev[`${itemKey}_status`] : autoStatus
+                        [`${itemKey}_status`]: autoStatus,
                     }));
                     handleResultChange(itemId, field, val);
                 };
@@ -3291,7 +3364,6 @@ function DiagnosticsDashboardContent() {
                     setBatchResults(prev => ({
                         ...prev,
                         [`${itemKey}_status`]: status,
-                        [`${itemKey}_manualStatus`]: true
                     }));
                     handleStatusToggle(itemId, field, status);
                 };

@@ -17,6 +17,7 @@ export interface RH012DrugChartMARViewProps {
   completedBy?: string;
   doctors?: any[];
   nurses?: any[];
+  employees?: any[];
   liveAdmissionMeds?: any[];
   savedFormsMap?: Record<string, any>;
   onOpenSignatureModal?: (role: 'NURSE' | 'DOCTOR' | 'INCHARGE' | 'DUTY_NURSE', title: string, nurseName?: string) => void;
@@ -33,6 +34,7 @@ export default function RH012DrugChartMARView({
   completedBy = '',
   doctors = [],
   nurses = [],
+  employees = [],
   liveAdmissionMeds = [],
   savedFormsMap = {},
   onOpenSignatureModal,
@@ -984,13 +986,10 @@ export default function RH012DrugChartMARView({
         }
       };
 
-      // Discontinued medications filter
-      const stoppedMeds = medications.filter(m => m.status === 'STOPPED' || m.stoppedReason);
       const activeMeds = medications.filter(m => m.status !== 'STOPPED');
 
-      // ── Sub-tabs for RH/012 matching the official 3-page NABH standard ──
-      const rh012SubTab: 'scheduled' | 'sos' | 'ivfluids' | 'specimen' = data.rh012SubTab || 'scheduled';
-      const setRh012SubTab = (t: 'scheduled' | 'sos' | 'ivfluids' | 'specimen') => updateField('rh012SubTab', t);
+      // ── Sub-tabs for RH/012: always open on Scheduled Meds first, then SOS & STAT, then IV Fluids ──
+      const [rh012SubTab, setRh012SubTab] = useState<'scheduled' | 'sos' | 'ivfluids' | 'specimen'>('scheduled');
 
       // ── Page 3 Section 1: SOS & STAT Medications ──
       const sosMedications: any[] = Array.isArray(data.sosMedications) ? data.sosMedications : [];
@@ -1024,6 +1023,21 @@ export default function RH012DrugChartMARView({
 
       // ── Page 3 Section 2: IV Fluids & Blood Prescription ──
       const ivFluids: any[] = Array.isArray(data.ivFluids) ? data.ivFluids : [];
+      const stoppedMeds = [
+        ...medications
+          .filter(m => m.status === 'STOPPED' || m.stoppedReason)
+          .map(m => ({ ...m, _isIvFluid: false })),
+        ...ivFluids
+          .filter(iv => iv.status === 'STOPPED' || iv.stoppedReason)
+          .map(iv => ({
+            ...iv,
+            dose: iv.totalVolume || '—',
+            route: 'IV Infusion',
+            frequency: iv.rateMlHr || '—',
+            stoppedDate: iv.stoppedDate || iv.stopDateTime || '-',
+            _isIvFluid: true
+          }))
+      ];
 
       // Auto-sync IV Fluid orders from admission.medications (Inpatient Medication Order) to RH/012 Page 3/3
       useEffect(() => {
@@ -1182,9 +1196,138 @@ export default function RH012DrugChartMARView({
           } catch (_) {}
         }
 
-        next[index] = { ...target, givenLog: { time, nurse: cleanNurseShort, sigImg } };
+        next[index] = {
+          ...target,
+          givenLog: { time, nurse: cleanNurseShort, sigImg },
+          stopDateTime: '',
+          stopLog: undefined,
+          infusionSessions: [
+            ...(Array.isArray(target.infusionSessions) ? target.infusionSessions : []),
+            { startTime: time, startNurse: cleanNurseShort, stopTime: '', stopNurse: '' }
+          ]
+        };
         updateField('ivFluids', next);
-        toast.success(`✓ Logged IV Fluid given at ${time} • ${cleanNurseShort}`);
+        toast.success(`✓ Started IV Fluid at ${time} • ${cleanNurseShort}`);
+      };
+
+      const handleResumeIvFluidSession = (index: number) => {
+        const next = [...ivFluids];
+        const target = next[index] || {};
+        const time = getHospitalCurrentTime();
+        const activeNurseRaw = (data.dutyNurse || defaultNurseName || 'Staff Nurse').trim();
+        const cleanNurseShort = activeNurseRaw
+          .replace(/^Sr\.?\s*/i, '')
+          .replace(/\(RN\)/i, '')
+          .replace(/Staff Nurse/i, '')
+          .trim() || 'RN';
+
+        let sigImg = (data.nurseSignatureMap && data.nurseSignatureMap[cleanNurseShort]) || '';
+        if (!sigImg && typeof window !== 'undefined') {
+          try {
+            const bank = JSON.parse(localStorage.getItem('hospital_nurse_signatures') || '{}');
+            sigImg = bank[cleanNurseShort] || '';
+          } catch (_) {}
+        }
+
+        const prevSessions = Array.isArray(target.infusionSessions) ? [...target.infusionSessions] : [];
+        if (prevSessions.length === 0 && target.givenLog) {
+          prevSessions.push({
+            startTime: target.givenLog.time,
+            startNurse: target.givenLog.nurse,
+            stopTime: target.stopDateTime || '',
+            stopNurse: target.stopLog?.nurse || ''
+          });
+        }
+
+        next[index] = {
+          ...target,
+          givenLog: { time, nurse: cleanNurseShort, sigImg },
+          stopDateTime: '',
+          stopLog: undefined,
+          infusionSessions: [
+            ...prevSessions,
+            { startTime: time, startNurse: cleanNurseShort, stopTime: '', stopNurse: '' }
+          ]
+        };
+        updateField('ivFluids', next);
+        toast.success(`▶ Resumed IV Fluid at ${time} • ${cleanNurseShort}`);
+      };
+
+      // Pause / End current infusion session (e.g. restroom break or switching to another fluid) WITHOUT permanently discontinuing the order
+      const handleToggleIvFluidStop = (index: number) => {
+        const next = [...ivFluids];
+        const target = next[index] || {};
+        const hasSessionStop = Boolean(target.stopDateTime);
+
+        if (hasSessionStop) {
+          const { stopLog: _sl, ...rest } = target;
+          const sessions = Array.isArray(target.infusionSessions) ? [...target.infusionSessions] : [];
+          if (sessions.length > 0) {
+            sessions[sessions.length - 1] = { ...sessions[sessions.length - 1], stopTime: '', stopNurse: '' };
+          }
+          next[index] = {
+            ...rest,
+            stopDateTime: '',
+            infusionSessions: sessions
+          };
+          updateField('ivFluids', next);
+          toast.info(`Cleared hold/stop time on ${target.name || 'IV Fluid'}`);
+          return;
+        }
+
+        const time = getHospitalCurrentTime();
+        const nowStr = `${formatDate(new Date())} ${time}`;
+        const activeNurseRaw = (data.dutyNurse || defaultNurseName || 'Staff Nurse').trim();
+        const cleanNurseShort = activeNurseRaw
+          .replace(/^Sr\.?\s*/i, '')
+          .replace(/\(RN\)/i, '')
+          .replace(/Staff Nurse/i, '')
+          .trim() || 'RN';
+
+        const sessions = Array.isArray(target.infusionSessions) ? [...target.infusionSessions] : [];
+        if (sessions.length > 0) {
+          sessions[sessions.length - 1] = { ...sessions[sessions.length - 1], stopTime: time, stopNurse: cleanNurseShort };
+        } else if (target.givenLog) {
+          sessions.push({
+            startTime: target.givenLog.time,
+            startNurse: target.givenLog.nurse,
+            stopTime: time,
+            stopNurse: cleanNurseShort
+          });
+        }
+
+        const { givenLog: _gl, slotLogs: _sl, ...rest } = target;
+        next[index] = {
+          ...rest,
+          stopDateTime: nowStr,
+          stopLog: { time: nowStr, nurse: cleanNurseShort },
+          infusionSessions: sessions
+        };
+        updateField('ivFluids', next);
+        toast.info(`⏸ Paused / Stopped infusion at ${nowStr} (Click Resume to continue later)`);
+      };
+
+      const handleChangeIvFluidNurse = (index: number, logField: 'givenLog' | 'stopLog', newNurse: string) => {
+        const next = [...ivFluids];
+        const target = next[index] || {};
+        const cleanNurse = newNurse.trim() || 'RN';
+
+        let sigImg = (data.nurseSignatureMap && data.nurseSignatureMap[cleanNurse]) || '';
+        if (!sigImg && typeof window !== 'undefined') {
+          try {
+            const bank = JSON.parse(localStorage.getItem('hospital_nurse_signatures') || '{}');
+            sigImg = bank[cleanNurse] || '';
+          } catch (_) {}
+        }
+
+        if (logField === 'givenLog' && target.givenLog) {
+          next[index] = { ...target, givenLog: { ...target.givenLog, nurse: cleanNurse, sigImg } };
+        } else if (logField === 'stopLog') {
+          const prevStopLog = target.stopLog || { time: target.stopDateTime || '', nurse: cleanNurse };
+          next[index] = { ...target, stopLog: { ...prevStopLog, nurse: cleanNurse, sigImg } };
+        }
+        updateField('ivFluids', next);
+        toast.success(`Updated nurse to ${cleanNurse}`);
       };
 
       // ── Page 3 Section 3: Specimen Signatures ──
@@ -1233,24 +1376,58 @@ export default function RH012DrugChartMARView({
               <div className="flex items-center gap-1.5 pl-3 border-l border-slate-300">
                 <User size={13} className="text-teal-700 shrink-0" />
                 <span className="font-bold text-slate-700 uppercase text-[10px] shrink-0">Duty Nurse:</span>
-                <select
-                  value={data.dutyNurse || defaultNurseName}
-                  onChange={(e) => updateField('dutyNurse', e.target.value)}
-                  className="px-2 py-0.5 bg-white border border-slate-300 rounded text-xs font-bold text-teal-900 focus:outline-none focus:ring-1 focus:ring-teal-600 shadow-2xs max-w-[155px] cursor-pointer"
-                  title="Select the active duty nurse on shift"
-                >
-                  {nurses && nurses.length > 0 ? (
-                    nurses.map((n: any) => {
-                      const fullName = `Sr. ${n.firstName} ${n.lastName || ''}`.trim() + ' (RN)';
-                      return <option key={n.id} value={fullName}>{fullName}</option>;
-                    })
-                  ) : (
-                    <option value={defaultNurseName}>{defaultNurseName}</option>
-                  )}
-                  {(!nurses || nurses.length === 0) && (
-                    <option value="Staff Nurse (RN)">Staff Nurse (RN)</option>
-                  )}
-                </select>
+                {(() => {
+                  const nurseOpts: string[] = [];
+                  const seen = new Set<string>();
+                  const addOpt = (label: string) => {
+                    const clean = label.trim();
+                    if (!clean || seen.has(clean.toLowerCase())) return;
+                    seen.add(clean.toLowerCase());
+                    nurseOpts.push(clean);
+                  };
+                  if (Array.isArray(nurses)) {
+                    nurses.forEach((n: any) => {
+                      const full = `Sr. ${n.firstName || ''} ${n.lastName || ''}`.trim() + ' (RN)';
+                      addOpt(full);
+                    });
+                  }
+                  if (Array.isArray(employees)) {
+                    employees.forEach((e: any) => {
+                      const roleStr = String(e.employeeType || e.designation || e.role || '').toUpperCase();
+                      if (roleStr.includes('NURSE') || roleStr.includes('STAFF') || roleStr.includes('WARD')) {
+                        const full = `Sr. ${e.firstName || ''} ${e.lastName || ''}`.trim() + ' (RN)';
+                        addOpt(full);
+                      }
+                    });
+                  }
+                  addOpt('Staff Nurse (RN)');
+                  const currentVal = data.dutyNurse || defaultNurseName;
+                  if (currentVal && !currentVal.startsWith('Dr.')) {
+                    addOpt(currentVal);
+                  }
+                  return (
+                    <select
+                      value={currentVal}
+                      onChange={(e) => {
+                        if (e.target.value === '__CUSTOM__') {
+                          const custom = window.prompt('Enter Duty Nurse Name:', '');
+                          if (custom && custom.trim()) {
+                            updateField('dutyNurse', custom.trim());
+                          }
+                          return;
+                        }
+                        updateField('dutyNurse', e.target.value);
+                      }}
+                      className="px-2 py-0.5 bg-white border border-slate-300 rounded text-xs font-bold text-teal-900 focus:outline-none focus:ring-1 focus:ring-teal-600 shadow-2xs max-w-[165px] cursor-pointer"
+                      title="Select the active duty nurse on shift"
+                    >
+                      {nurseOpts.map(opt => (
+                        <option key={opt} value={opt}>{opt}</option>
+                      ))}
+                      <option value="__CUSTOM__">+ Enter Custom Nurse...</option>
+                    </select>
+                  );
+                })()}
 
                 {/* Duty Nurse Signature Button or Thumbnail */}
                 {(() => {
@@ -1294,7 +1471,7 @@ export default function RH012DrugChartMARView({
               </div>
             </div>
 
-            {/* Actions: Sync IP Chart + Add Drug Order */}
+            {/* Actions: Sync IP Chart */}
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
@@ -1305,31 +1482,8 @@ export default function RH012DrugChartMARView({
                 <RefreshCw size={11} />
                 <span>Sync IP Chart</span>
               </button>
-              <button
-                type="button"
-                onClick={handleAddMedication}
-                className="flex items-center gap-1 px-2.5 py-1 bg-slate-800 hover:bg-slate-900 text-white rounded text-xs font-bold transition shadow-2xs cursor-pointer"
-              >
-                <Plus size={12} />
-                <span>+ Add Drug Order</span>
-              </button>
             </div>
           </div>
-
-          {/* Active Adverse Reaction Alert (Compact 1-liner banner) */}
-          {stoppedMeds.length > 0 && (
-            <div className="px-2.5 py-1 bg-rose-50 border border-rose-300 rounded-md text-xs flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-rose-950 text-[11px] font-semibold truncate">
-                <AlertCircle size={13} className="text-rose-600 shrink-0" />
-                <span>
-                  <strong>⚠️ {stoppedMeds.length} Medication(s) Stopped:</strong> {stoppedMeds.map(sm => `${sm.name} (${sm.stoppedReason || 'Stopped'})`).join(' • ')}
-                </span>
-              </div>
-              <a href="#discontinued-meds-log" className="text-[10px] text-rose-700 hover:underline font-bold shrink-0">
-                View Log ↓
-              </a>
-            </div>
-          )}
 
           {/* 🌟 OFFICIAL NABH RH/012 3-PAGE SUB-TAB NAVIGATION BAR (Compact) 🌟 */}
           <div className="flex items-center justify-between bg-white border border-slate-200 rounded-lg p-1 shadow-2xs flex-wrap gap-1.5">
@@ -2315,59 +2469,7 @@ export default function RH012DrugChartMARView({
           {/* TAB 2: SOS & STAT MEDICATION CHART (PAGE 3 TOP)                  */}
           {/* ════════════════════════════════════════════════════════════════ */}
           {rh012SubTab === 'sos' && (
-            <div className="space-y-4">
-              <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-lg flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <Zap className="text-amber-700" size={16} />
-                    <span className="font-bold text-sm text-amber-950 uppercase">RH/012 Page 3/3: SOS & STAT MEDICATION CHART</span>
-                  </div>
-                  <p className="text-xs text-amber-800 mt-0.5">
-                    Record one-time STAT orders or as-needed (PRN/SOS) medications for acute symptoms (e.g. high fever, severe pain, vomiting).
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleAddSosMedication()}
-                  className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
-                >
-                  <Plus size={14} />
-                  <span>+ Add SOS / STAT Order</span>
-                </button>
-              </div>
-
-              {/* Quick Presets */}
-              <div className="flex items-center gap-2 flex-wrap text-xs bg-slate-50 p-2.5 rounded-lg border border-slate-200">
-                <span className="font-bold text-slate-700 text-[11px] uppercase">⚡ Quick Presets:</span>
-                <button
-                  type="button"
-                  onClick={() => handleAddSosMedication({ name: 'PARACETAMOL 1000MG IV', dose: '1000mg', route: 'IV', indication: 'Fever > 101°F / Body ache', timeToBeGiven: 'STAT' })}
-                  className="px-2 py-1 bg-white hover:bg-amber-50 border border-slate-300 rounded text-slate-800 font-semibold cursor-pointer text-[11px]"
-                >
-                  + PCM 1g IV (Fever &gt; 101°F)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleAddSosMedication({ name: 'INJ ONDANSETRON 4MG', dose: '4mg', route: 'IV Slow', indication: 'Severe nausea / vomiting', timeToBeGiven: 'SOS' })}
-                  className="px-2 py-1 bg-white hover:bg-amber-50 border border-slate-300 rounded text-slate-800 font-semibold cursor-pointer text-[11px]"
-                >
-                  + Ondansetron 4mg IV (Vomiting)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleAddSosMedication({ name: 'INJ PANTOPRAZOLE 40MG', dose: '40mg', route: 'IV', indication: 'Acute gastritis / epigastric pain', timeToBeGiven: 'STAT' })}
-                  className="px-2 py-1 bg-white hover:bg-amber-50 border border-slate-300 rounded text-slate-800 font-semibold cursor-pointer text-[11px]"
-                >
-                  + Pantoprazole 40mg IV
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleAddSosMedication({ name: 'INJ TRAMADOL 50MG IN 100ML NS', dose: '50mg', route: 'IV Infusion', indication: 'Severe unbearable pain', timeToBeGiven: 'SOS' })}
-                  className="px-2 py-1 bg-white hover:bg-amber-50 border border-slate-300 rounded text-slate-800 font-semibold cursor-pointer text-[11px]"
-                >
-                  + Tramadol 50mg IV (Severe Pain)
-                </button>
-              </div>
+            <div className="space-y-2.5">
 
               {/* SOS Table */}
               <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto shadow-2xs">
@@ -2528,59 +2630,7 @@ export default function RH012DrugChartMARView({
           {/* TAB 3: IV FLUIDS & BLOOD PRESCRIPTION (PAGE 3 MID)               */}
           {/* ════════════════════════════════════════════════════════════════ */}
           {rh012SubTab === 'ivfluids' && (
-            <div className="space-y-4">
-              <div className="p-3.5 bg-sky-50 border border-sky-200 rounded-lg flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <Droplets className="text-sky-700" size={16} />
-                    <span className="font-bold text-sm text-sky-950 uppercase">RH/012 Page 3/3: IV FLUIDS & BLOOD PRESCRIPTION</span>
-                  </div>
-                  <p className="text-xs text-sky-800 mt-0.5">
-                    Infusion orders: Component volume, drip rate (ml/hr), electrolyte additives, and infusion stop times.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleAddIvFluid()}
-                  className="px-3.5 py-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
-                >
-                  <Plus size={14} />
-                  <span>+ Add IV Fluid Order</span>
-                </button>
-              </div>
-
-              {/* Quick Presets */}
-              <div className="flex items-center gap-2 flex-wrap text-xs bg-slate-50 p-2.5 rounded-lg border border-slate-200">
-                <span className="font-bold text-slate-700 text-[11px] uppercase">💧 Quick Presets:</span>
-                <button
-                  type="button"
-                  onClick={() => handleAddIvFluid({ name: 'Normal Saline (0.9% NaCl)', totalVolume: '500 ml', rateMlHr: '75 ml/hr', additives: 'Nil' })}
-                  className="px-2 py-1 bg-white hover:bg-sky-50 border border-slate-300 rounded text-slate-800 font-semibold cursor-pointer text-[11px]"
-                >
-                  + NS 500ml @ 75 ml/hr
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleAddIvFluid({ name: 'Ringer Lactate (RL)', totalVolume: '500 ml', rateMlHr: '100 ml/hr', additives: 'Nil' })}
-                  className="px-2 py-1 bg-white hover:bg-sky-50 border border-slate-300 rounded text-slate-800 font-semibold cursor-pointer text-[11px]"
-                >
-                  + RL 500ml @ 100 ml/hr
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleAddIvFluid({ name: 'Dextrose Normal Saline (DNS)', totalVolume: '500 ml', rateMlHr: '75 ml/hr', additives: '10 mEq KCl' })}
-                  className="px-2 py-1 bg-white hover:bg-sky-50 border border-slate-300 rounded text-slate-800 font-semibold cursor-pointer text-[11px]"
-                >
-                  + DNS 500ml + 10 mEq KCl
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleAddIvFluid({ name: 'Packed Red Blood Cells (PRBC)', totalVolume: '1 Unit (350 ml)', rateMlHr: '100 ml/hr', additives: 'Nil (Post-transfusion vitals check)' })}
-                  className="px-2 py-1 bg-white hover:bg-red-50 border border-red-300 rounded text-red-900 font-semibold cursor-pointer text-[11px]"
-                >
-                  + PRBC 1 Unit (Blood)
-                </button>
-              </div>
+            <div className="space-y-2.5">
 
               {/* IV Fluids Table */}
               <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto shadow-2xs">
@@ -2590,12 +2640,6 @@ export default function RH012DrugChartMARView({
                       <th className="py-2.5 px-2 text-center w-8 whitespace-nowrap">
                         <div className="flex items-center justify-center gap-0.5">
                           <span>#</span>
-                          <ArrowUpDown size={8} className="opacity-40" />
-                        </div>
-                      </th>
-                      <th className="py-2.5 px-2 min-w-[140px] whitespace-nowrap">
-                        <div className="flex items-center gap-1">
-                          <span>Date &amp; Time</span>
                           <ArrowUpDown size={8} className="opacity-40" />
                         </div>
                       </th>
@@ -2612,54 +2656,86 @@ export default function RH012DrugChartMARView({
                       <th className="py-2.5 px-2 w-32 whitespace-nowrap">Prescriber Name</th>
                       <th className="py-2.5 px-2 w-24 whitespace-nowrap">Prescriber Sign</th>
                       <th className="py-2.5 px-2 w-32 whitespace-nowrap">Order Received By</th>
-                      <th className="py-2.5 px-2 w-32 whitespace-nowrap">Stop Date & Time</th>
-                      <th className="py-2.5 px-2 text-center w-12 whitespace-nowrap">Action</th>
+                      <th className="py-2.5 px-2 text-center bg-rose-50/40 text-rose-900 whitespace-nowrap">Stop Date &amp; Time</th>
+                      <th className="py-2.5 px-2 text-center w-28 whitespace-nowrap">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 bg-white">
                     {ivFluids.length === 0 ? (
                       <tr>
-                        <td colSpan={12} className="p-6 text-center text-slate-400 italic">
+                        <td colSpan={11} className="p-6 text-center text-slate-400 italic">
                           No IV Fluids or Blood prescriptions documented. Click "+ Add IV Fluid Order" or choose a quick preset above.
                         </td>
                       </tr>
                     ) : (
-                      ivFluids.map((iv, idx) => (
+                      ivFluids.map((iv, idx) => {
+                        const isStopped = iv.status === 'STOPPED' || Boolean(iv.stoppedReason);
+                        const givenLog = iv.givenLog || iv.slotLogs?.morning || iv.slotLogs?.noon || iv.slotLogs?.evening || iv.slotLogs?.night;
+                        return (
                         <tr
                           key={iv.id || idx}
                           className={`divide-x divide-slate-200 transition-colors ${
-                            idx % 2 === 0 ? 'bg-[#eef8f1] hover:bg-[#e4f4e8]' : 'bg-white hover:bg-slate-50'
+                            isStopped
+                              ? 'bg-rose-50/70 border-l-4 border-rose-500'
+                              : idx % 2 === 0
+                              ? 'bg-[#eef8f1] hover:bg-[#e4f4e8]'
+                              : 'bg-white hover:bg-slate-50'
                           }`}
                         >
                           <td className="p-2 text-center font-bold text-slate-500">{idx + 1}</td>
                           <td className="p-1.5">
-                            <input
-                              type="text"
-                              className="w-full min-w-[130px] px-2 py-1 border border-slate-300 rounded text-xs font-mono font-semibold"
-                              placeholder="DD/MM/YYYY HH:MM"
-                              value={iv.dateTime !== undefined ? iv.dateTime : [iv.date, iv.time].filter(Boolean).join(' ')}
-                              onChange={e => {
-                                const val = e.target.value;
-                                const next = [...ivFluids];
-                                const parts = val.trim().split(/\s+/);
-                                next[idx] = {
-                                  ...next[idx],
-                                  dateTime: val,
-                                  date: parts[0] || '',
-                                  time: parts.slice(1).join(' ') || ''
-                                };
-                                updateField('ivFluids', next);
-                              }}
-                            />
-                          </td>
-                          <td className="p-1.5">
-                            <input
-                              type="text"
-                              className="w-full px-2 py-1 border border-slate-300 rounded text-xs font-bold text-slate-900"
-                              placeholder="e.g. Normal Saline 0.9%"
-                              value={iv.name || ''}
-                              onChange={e => handleUpdateIvFluid(idx, 'name', e.target.value)}
-                            />
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-1">
+                                {isStopped && (
+                                  <span className="text-[9px] bg-red-600 text-white px-1 py-0.5 rounded font-black shrink-0">
+                                    STOPPED
+                                  </span>
+                                )}
+                                <input
+                                  type="text"
+                                  className={`w-full px-2 py-1 border border-slate-300 rounded text-xs font-bold ${
+                                    isStopped ? 'line-through text-red-800 bg-rose-50/50' : 'text-slate-900'
+                                  }`}
+                                  placeholder="e.g. Normal Saline 0.9%"
+                                  value={iv.name || ''}
+                                  onChange={e => handleUpdateIvFluid(idx, 'name', e.target.value)}
+                                />
+                              </div>
+                              {Array.isArray(iv.infusionSessions) && iv.infusionSessions.length > 0 && (
+                                <div className="flex flex-wrap gap-1">
+                                  {iv.infusionSessions.map((sess: any, sIdx: number) => (
+                                    <span
+                                      key={sIdx}
+                                      className={`text-[9.5px] font-mono px-1.5 py-0.5 rounded border ${
+                                        sess.stopTime
+                                          ? 'bg-amber-50 text-amber-900 border-amber-200'
+                                          : 'bg-emerald-50 text-emerald-900 border-emerald-200 font-bold'
+                                      }`}
+                                      title={`Session ${sIdx + 1}: Started by ${sess.startNurse || 'RN'}${sess.stopTime ? `, Paused/Stopped by ${sess.stopNurse || 'RN'}` : ' (Running)'}`}
+                                    >
+                                      {sess.stopTime
+                                        ? `⏸ ${sess.startTime} → ${sess.stopTime}`
+                                        : `▶ ${sess.startTime} (Running)`}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                              {isStopped && (
+                                <div className={`text-[10px] font-semibold p-1 rounded border ${
+                                  iv.stopType === 'DOCTOR_STOP'
+                                    ? 'text-blue-900 bg-blue-50 border-blue-200'
+                                    : 'text-red-700 bg-red-100/60 border-red-200'
+                                }`}>
+                                  <div>{iv.stopType === 'DOCTOR_STOP' ? '🩺 Stopped by Doctor:' : '⛔ Stopped:'} {iv.stoppedDate || iv.stopDateTime || 'Recorded'}</div>
+                                  <div>Reason: &quot;{iv.stoppedReason || 'Discontinued'}&quot;</div>
+                                  {iv.replacementDrug && (
+                                    <div className="font-bold text-emerald-800">
+                                      🔄 Switch / Replacement: {iv.replacementDrug}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
                           </td>
                           <td className="p-1.5">
                             <input
@@ -2688,45 +2764,135 @@ export default function RH012DrugChartMARView({
                               onChange={e => handleUpdateIvFluid(idx, 'additives', e.target.value)}
                             />
                           </td>
-                          {(() => {
-                            const givenLog = iv.givenLog || iv.slotLogs?.morning || iv.slotLogs?.noon || iv.slotLogs?.evening || iv.slotLogs?.night;
-                            return (
-                              <td className="p-1.5 text-center align-middle bg-teal-50/10">
-                                {givenLog ? (
-                                  <div className="inline-flex flex-col items-center gap-0.5 p-1 bg-emerald-50/80 border border-emerald-300 rounded-md min-w-[78px]">
+                          <td className="p-1.5 text-center align-middle bg-teal-50/10">
+                            {givenLog ? (() => {
+                              const ivNurse = givenLog.nurse || 'Staff Nurse';
+                              let ivSigImg = givenLog.sigImg || (data.nurseSignatureMap && data.nurseSignatureMap[ivNurse]) || '';
+                              if (!ivSigImg && typeof window !== 'undefined') {
+                                try {
+                                  const bank = JSON.parse(localStorage.getItem('hospital_nurse_signatures') || '{}');
+                                  ivSigImg = bank[ivNurse] || '';
+                                } catch (_) {}
+                              }
+                              return (
+                              <div className="inline-flex flex-col items-center gap-1 p-1 bg-emerald-50/80 border border-emerald-300 rounded-md min-w-[88px]">
+                                <button
+                                  type="button"
+                                  disabled={isStopped}
+                                  onClick={() => handleToggleIvFluidGiven(idx)}
+                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 bg-emerald-100 border border-emerald-400 rounded text-emerald-950 font-mono text-[10.5px] font-bold transition ${
+                                    isStopped ? 'opacity-60 cursor-not-allowed' : 'hover:bg-rose-50 hover:border-rose-300 hover:text-rose-700 cursor-pointer group'
+                                  }`}
+                                  title={isStopped ? 'Infusion stopped' : 'Infusion logged! Click to uncheck / undo'}
+                                >
+                                  <Check size={11} className="text-emerald-700 group-hover:text-rose-600 stroke-[3]" />
+                                  <span>{givenLog.time}</span>
+                                </button>
+                                <div className="relative inline-flex items-center justify-center max-w-[90px] text-[10px] font-bold text-slate-700 hover:text-teal-800 transition cursor-pointer" title={`Administered by ${ivNurse} • Click to switch nurse`}>
+                                  <span className="truncate underline decoration-dotted underline-offset-2">
+                                    ✍️ {ivNurse}
+                                  </span>
+                                  <select
+                                    value={ivNurse}
+                                    onChange={(e) => handleChangeIvFluidNurse(idx, 'givenLog', e.target.value)}
+                                    className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+                                    title="Click to switch nurse"
+                                  >
+                                    <option value={ivNurse}>✍️ {ivNurse} (Current)</option>
+                                    {nurses.map((n: any) => {
+                                      const sName = `${n.firstName} ${n.lastName || ''}`.trim();
+                                      if (sName === ivNurse) return null;
+                                      return <option key={n.id} value={sName}>✍️ {sName}</option>;
+                                    })}
+                                    {ivNurse !== 'Staff Nurse' && <option value="Staff Nurse">✍️ Staff Nurse</option>}
+                                    {ivNurse !== 'RN' && <option value="RN">✍️ RN</option>}
+                                  </select>
+                                </div>
+                                {ivSigImg ? (
+                                  <div className="flex items-center justify-center gap-0.5 pt-0.5">
+                                    <img
+                                      src={ivSigImg}
+                                      alt={ivNurse}
+                                      className="h-4 max-h-4 max-w-[48px] object-contain inline-block bg-white/80 px-0.5 rounded border border-emerald-200"
+                                      title={`Signed by ${ivNurse}`}
+                                    />
                                     <button
                                       type="button"
-                                      onClick={() => handleToggleIvFluidGiven(idx)}
-                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-emerald-100 hover:bg-rose-50 border border-emerald-400 hover:border-rose-300 rounded text-emerald-950 hover:text-rose-700 font-mono text-[10.5px] font-bold transition cursor-pointer group"
-                                      title="Infusion logged! Click to uncheck / undo"
+                                      onClick={() => onOpenSignatureModal?.('DUTY_NURSE', `Edit Nurse E-Signature — ${ivNurse}`, ivNurse)}
+                                      className="p-0.5 text-slate-400 hover:text-teal-700 rounded transition cursor-pointer"
+                                      title={`Click to edit / change signature for ${ivNurse}`}
                                     >
-                                      <Check size={11} className="text-emerald-700 group-hover:text-rose-600 stroke-[3]" />
-                                      <span>{givenLog.time}</span>
+                                      <Pencil size={8} />
                                     </button>
-                                    <span className="text-[9.5px] font-bold text-slate-700 truncate max-w-[78px]">
-                                      ✍️ {givenLog.nurse}
-                                    </span>
                                   </div>
                                 ) : (
                                   <button
                                     type="button"
-                                    onClick={() => handleToggleIvFluidGiven(idx)}
-                                    className="w-8 h-8 rounded-md border-2 border-slate-300 hover:border-emerald-600 bg-white hover:bg-emerald-50 flex items-center justify-center transition cursor-pointer shadow-2xs group mx-auto"
-                                    title={`Click tick box to record IV fluid given at ${getHospitalCurrentTime()}`}
+                                    onClick={() => onOpenSignatureModal?.('DUTY_NURSE', `Nurse Bedside E-Signature — ${ivNurse}`, ivNurse)}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 bg-teal-600 hover:bg-teal-700 text-white rounded text-[10px] font-bold transition cursor-pointer shadow-2xs"
+                                    title={`Capture bedside signature for ${ivNurse}`}
                                   >
-                                    <Check size={16} className="text-emerald-600 opacity-0 group-hover:opacity-100 transition stroke-[3]" />
+                                    <PenTool size={9} />
+                                    <span>Sign</span>
                                   </button>
                                 )}
-                              </td>
-                            );
-                          })()}
+                              </div>
+                              );
+                            })() : isStopped ? (
+                              <span className="text-[10px] font-bold text-rose-600">Stopped</span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleIvFluidGiven(idx)}
+                                className="w-8 h-8 rounded-md border-2 border-slate-300 hover:border-emerald-600 bg-white hover:bg-emerald-50 flex items-center justify-center transition cursor-pointer shadow-2xs group mx-auto"
+                                title={`Click tick box to record IV fluid given at ${getHospitalCurrentTime()}`}
+                              >
+                                <Check size={16} className="text-emerald-600 opacity-0 group-hover:opacity-100 transition stroke-[3]" />
+                              </button>
+                            )}
+                          </td>
                           <td className="p-1.5">
-                            <input
-                              type="text"
-                              className="w-full px-2 py-1 border border-slate-300 rounded text-xs"
-                              value={iv.prescriberName || ''}
-                              onChange={e => handleUpdateIvFluid(idx, 'prescriberName', e.target.value)}
-                            />
+                            {(() => {
+                              const docOpts: string[] = [];
+                              const seen = new Set<string>();
+                              const addDoc = (val: string) => {
+                                const c = val.trim();
+                                if (!c || seen.has(c.toLowerCase())) return;
+                                seen.add(c.toLowerCase());
+                                docOpts.push(c);
+                              };
+                              if (Array.isArray(doctors)) {
+                                doctors.forEach((d: any) => {
+                                  const raw = `${d.firstName || ''} ${d.lastName || ''}`.trim();
+                                  if (!raw) return;
+                                  addDoc(raw.toLowerCase().startsWith('dr.') ? raw : `Dr. ${raw}`);
+                                });
+                              }
+                              if (admission?.doctor) {
+                                addDoc(`Dr. ${admission.doctor.firstName || ''} ${admission.doctor.lastName || ''}`.trim());
+                              }
+                              if (iv.prescriberName) addDoc(iv.prescriberName);
+                              return (
+                                <select
+                                  value={iv.prescriberName || ''}
+                                  onChange={(e) => {
+                                    if (e.target.value === '__CUSTOM__') {
+                                      const custom = window.prompt('Enter Prescriber Name:', iv.prescriberName || '');
+                                      if (custom && custom.trim()) handleUpdateIvFluid(idx, 'prescriberName', custom.trim());
+                                      return;
+                                    }
+                                    handleUpdateIvFluid(idx, 'prescriberName', e.target.value);
+                                  }}
+                                  className="w-full px-1.5 py-1 border border-slate-300 rounded text-xs bg-white font-medium text-slate-900 cursor-pointer focus:outline-none focus:ring-1 focus:ring-teal-600"
+                                >
+                                  <option value="">Select Prescriber</option>
+                                  {docOpts.map(opt => (
+                                    <option key={opt} value={opt}>{opt}</option>
+                                  ))}
+                                  <option value="__CUSTOM__">+ Enter Custom...</option>
+                                </select>
+                              );
+                            })()}
                           </td>
                           <td className="p-1.5">
                             <input
@@ -2738,34 +2904,197 @@ export default function RH012DrugChartMARView({
                             />
                           </td>
                           <td className="p-1.5">
-                            <input
-                              type="text"
-                              className="w-full px-2 py-1 border border-slate-300 rounded text-xs font-semibold"
-                              value={iv.orderReceivedBy || ''}
-                              onChange={e => handleUpdateIvFluid(idx, 'orderReceivedBy', e.target.value)}
-                            />
+                            {(() => {
+                              const recOpts: string[] = [];
+                              const seen = new Set<string>();
+                              const addRec = (val: string) => {
+                                const c = val.trim();
+                                if (!c || seen.has(c.toLowerCase())) return;
+                                seen.add(c.toLowerCase());
+                                recOpts.push(c);
+                              };
+                              if (Array.isArray(nurses)) {
+                                nurses.forEach((n: any) => {
+                                  const full = `Sr. ${n.firstName || ''} ${n.lastName || ''}`.trim() + ' (RN)';
+                                  addRec(full);
+                                });
+                              }
+                              if (Array.isArray(doctors)) {
+                                doctors.forEach((d: any) => {
+                                  const raw = `${d.firstName || ''} ${d.lastName || ''}`.trim();
+                                  if (!raw) return;
+                                  addRec(raw.toLowerCase().startsWith('dr.') ? raw : `Dr. ${raw}`);
+                                });
+                              }
+                              addRec('Staff RN');
+                              if (iv.orderReceivedBy) addRec(iv.orderReceivedBy);
+                              return (
+                                <select
+                                  value={iv.orderReceivedBy || ''}
+                                  onChange={(e) => {
+                                    if (e.target.value === '__CUSTOM__') {
+                                      const custom = window.prompt('Enter Order Received By:', iv.orderReceivedBy || '');
+                                      if (custom && custom.trim()) handleUpdateIvFluid(idx, 'orderReceivedBy', custom.trim());
+                                      return;
+                                    }
+                                    handleUpdateIvFluid(idx, 'orderReceivedBy', e.target.value);
+                                  }}
+                                  className="w-full px-1.5 py-1 border border-slate-300 rounded text-xs bg-white font-semibold text-slate-900 cursor-pointer focus:outline-none focus:ring-1 focus:ring-teal-600"
+                                >
+                                  <option value="">Select Staff</option>
+                                  {recOpts.map(opt => (
+                                    <option key={opt} value={opt}>{opt}</option>
+                                  ))}
+                                  <option value="__CUSTOM__">+ Enter Custom...</option>
+                                </select>
+                              );
+                            })()}
                           </td>
-                          <td className="p-1.5">
-                            <input
-                              type="text"
-                              className="w-full px-2 py-1 border border-slate-300 rounded text-xs"
-                              placeholder="Date & Time"
-                              value={iv.stopDateTime || ''}
-                              onChange={e => handleUpdateIvFluid(idx, 'stopDateTime', e.target.value)}
-                            />
+                          <td className="p-1.5 text-center align-middle bg-rose-50/10">
+                            {iv.stopDateTime ? (() => {
+                              const stopNurse = iv.stopLog?.nurse || iv.stoppedBy || 'Staff Nurse';
+                              let stopSigImg = iv.stopLog?.sigImg || (data.nurseSignatureMap && data.nurseSignatureMap[stopNurse]) || '';
+                              if (!stopSigImg && typeof window !== 'undefined') {
+                                try {
+                                  const bank = JSON.parse(localStorage.getItem('hospital_nurse_signatures') || '{}');
+                                  stopSigImg = bank[stopNurse] || '';
+                                } catch (_) {}
+                              }
+                              return (
+                              <div className="inline-flex flex-col items-center gap-1 p-1 bg-amber-50 border border-amber-300 rounded-md min-w-[115px]">
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleIvFluidStop(idx)}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-amber-100 hover:bg-rose-50 border border-amber-400 hover:border-rose-300 rounded text-amber-950 hover:text-rose-700 font-mono text-[10px] font-bold transition cursor-pointer"
+                                  title="Paused / Stopped! Click to clear stop time"
+                                >
+                                  <Check size={10} className="text-amber-700 stroke-[3]" />
+                                  <span>{iv.stopDateTime}</span>
+                                </button>
+                                <div className="relative inline-flex items-center justify-center max-w-[110px] text-[10px] font-bold text-amber-800 hover:text-teal-800 transition cursor-pointer" title={`Stopped by ${stopNurse} • Click to switch nurse`}>
+                                  <span className="truncate underline decoration-dotted underline-offset-2">
+                                    ✍️ {stopNurse}
+                                  </span>
+                                  <select
+                                    value={stopNurse}
+                                    onChange={(e) => handleChangeIvFluidNurse(idx, 'stopLog', e.target.value)}
+                                    className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+                                    title="Click to switch nurse"
+                                  >
+                                    <option value={stopNurse}>✍️ {stopNurse} (Current)</option>
+                                    {nurses.map((n: any) => {
+                                      const sName = `${n.firstName} ${n.lastName || ''}`.trim();
+                                      if (sName === stopNurse) return null;
+                                      return <option key={n.id} value={sName}>✍️ {sName}</option>;
+                                    })}
+                                    {stopNurse !== 'Staff Nurse' && <option value="Staff Nurse">✍️ Staff Nurse</option>}
+                                    {stopNurse !== 'RN' && <option value="RN">✍️ RN</option>}
+                                  </select>
+                                </div>
+                                {stopSigImg ? (
+                                  <div className="flex items-center justify-center gap-0.5">
+                                    <img
+                                      src={stopSigImg}
+                                      alt={stopNurse}
+                                      className="h-4 max-h-4 max-w-[48px] object-contain inline-block bg-white/80 px-0.5 rounded border border-amber-200"
+                                      title={`Signed by ${stopNurse}`}
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenSignatureModal?.('DUTY_NURSE', `Edit Nurse E-Signature — ${stopNurse}`, stopNurse)}
+                                      className="p-0.5 text-slate-400 hover:text-teal-700 rounded transition cursor-pointer"
+                                      title={`Click to edit / change signature for ${stopNurse}`}
+                                    >
+                                      <Pencil size={8} />
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenSignatureModal?.('DUTY_NURSE', `Nurse Bedside E-Signature — ${stopNurse}`, stopNurse)}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 bg-teal-600 hover:bg-teal-700 text-white rounded text-[10px] font-bold transition cursor-pointer shadow-2xs"
+                                    title={`Capture bedside signature for ${stopNurse}`}
+                                  >
+                                    <PenTool size={9} />
+                                    <span>Sign</span>
+                                  </button>
+                                )}
+                                {!isStopped && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleResumeIvFluidSession(idx)}
+                                    className="w-full px-1.5 py-0.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[10px] font-bold transition cursor-pointer shadow-2xs"
+                                    title="Resume / Restart this IV Fluid after restroom break or another fluid"
+                                  >
+                                    ▶ Resume Infusion
+                                  </button>
+                                )}
+                              </div>
+                              );
+                            })() : (
+                              <button
+                                type="button"
+                                disabled={isStopped}
+                                onClick={() => handleToggleIvFluidStop(idx)}
+                                className={`w-8 h-8 rounded-md border-2 border-slate-300 bg-white flex items-center justify-center transition shadow-2xs group mx-auto ${
+                                  isStopped ? 'opacity-40 cursor-not-allowed' : 'hover:border-amber-600 hover:bg-amber-50 cursor-pointer'
+                                }`}
+                                title={`Click tick box to pause/stop infusion at ${formatDate(new Date())} ${getHospitalCurrentTime()}`}
+                              >
+                                <Check size={16} className="text-amber-600 opacity-0 group-hover:opacity-100 transition stroke-[3]" />
+                              </button>
+                            )}
                           </td>
                           <td className="p-1.5 text-center">
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveIvFluid(idx)}
-                              className="p-1 text-slate-400 hover:text-red-600 rounded cursor-pointer"
-                              title="Delete row"
-                            >
-                              <Trash2 size={13} />
-                            </button>
+                            <div className="flex items-center justify-center gap-1">
+                              {!isStopped ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (onOpenStopMedModal) {
+                                      onOpenStopMedModal(idx, iv.name || 'IV Fluid', 'RH012');
+                                    }
+                                  }}
+                                  className="px-1.5 py-0.5 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded text-[10px] font-bold transition cursor-pointer whitespace-nowrap"
+                                  title="Doctor Discontinue / Adverse Reaction"
+                                >
+                                  ⛔ Stop / Reaction
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const next = [...ivFluids];
+                                    next[idx] = {
+                                      ...next[idx],
+                                      status: 'ACTIVE',
+                                      stoppedDate: undefined,
+                                      stoppedReason: undefined,
+                                      stoppedBy: undefined,
+                                      replacementDrug: undefined
+                                    };
+                                    updateField('ivFluids', next);
+                                    toast.info(`${iv.name || 'IV Fluid'} restored to ACTIVE status.`);
+                                  }}
+                                  className="px-1.5 py-0.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded text-[10px] font-bold transition cursor-pointer whitespace-nowrap"
+                                  title="Restore discontinued IV Fluid to ACTIVE"
+                                >
+                                  ↺ Resume
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveIvFluid(idx)}
+                                className="p-1 text-slate-400 hover:text-red-600 rounded cursor-pointer"
+                                title="Delete row"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
                           </td>
                         </tr>
-                      ))
+                        );
+                      })
                     )}
                   </tbody>
                 </table>

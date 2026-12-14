@@ -2,13 +2,51 @@ import { withAuth, AuthenticatedRequest } from '@/lib/api-auth';
 import { NextRequest, NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 import { prisma } from '@/lib/prisma';
+import { getServerHospitalTimezone } from '@/lib/services/hospital-time.service';
+import { getHospitalDayRange, parseHospitalDate } from '@/lib/utils/time';
 import { format } from 'date-fns';
+import { randomUUID } from 'crypto';
 // session handled by withAuth
+
+async function ensureDailyExpensesTable() {
+    await prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS daily_expenses (
+            id VARCHAR(64) PRIMARY KEY,
+            givenTo VARCHAR(255) NOT NULL,
+            amount DECIMAL(12, 2) NOT NULL,
+            expenseDate DATETIME NOT NULL,
+            purpose VARCHAR(500) NOT NULL,
+            paymentType VARCHAR(50) NOT NULL DEFAULT 'CASH',
+            createdBy VARCHAR(255) NULL,
+            createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    `);
+}
 
 async function _hms_DELETE(request: NextRequest) {
     try {
         const searchParams = request.nextUrl.searchParams;
+        const expenseId = searchParams.get('expenseId');
         const billingItemId = searchParams.get('billingItemId');
+
+        if (expenseId) {
+            const session = (request as AuthenticatedRequest).user;
+            const roleUpper = String(session?.role || '').toUpperCase();
+            const privUpper = String(session?.privilege || '').toUpperCase();
+            const canExp = ['ADMIN', 'FRONT_DESK', 'RECEPTIONIST'].includes(roleUpper) || ['ADMIN', 'FRONT_DESK', 'RECEPTIONIST'].includes(privUpper);
+            if (!canExp) {
+                return NextResponse.json({ success: false, error: 'Only Admin or Receptionist can delete expenses' }, { status: 403 });
+            }
+            await ensureDailyExpensesTable();
+            await prisma.$executeRawUnsafe(
+                'DELETE FROM daily_expenses WHERE id = ?',
+                expenseId
+            );
+            return NextResponse.json({
+                success: true,
+                message: 'Expense deleted successfully',
+            });
+        }
 
         if (!billingItemId) {
             return NextResponse.json(
@@ -163,6 +201,68 @@ async function _hms_PUT(request: NextRequest) {
     }
 }
 
+async function _hms_POST(request: NextRequest) {
+    try {
+        const body = await request.json();
+        const givenTo = String(body?.givenTo || '').trim();
+        const amount = Number(body?.amount || 0);
+        const expenseDateRaw = String(body?.expenseDate || '').trim();
+        const purpose = String(body?.purpose || '').trim();
+        const paymentType = String(body?.paymentType || 'CASH').trim().toUpperCase();
+
+        if (!givenTo) {
+            return NextResponse.json({ success: false, error: 'Whom (recipient) is required' }, { status: 400 });
+        }
+        if (!Number.isFinite(amount) || amount <= 0) {
+            return NextResponse.json({ success: false, error: 'Valid expense amount (> 0) is required' }, { status: 400 });
+        }
+        if (!purpose) {
+            return NextResponse.json({ success: false, error: 'Purpose of expense is required' }, { status: 400 });
+        }
+
+        const parsedDate = expenseDateRaw ? new Date(expenseDateRaw) : new Date();
+        if (isNaN(parsedDate.getTime())) {
+            return NextResponse.json({ success: false, error: 'Invalid expense date & time' }, { status: 400 });
+        }
+
+        const session = (request as AuthenticatedRequest).user;
+        const createdBy = session?.fullName || session?.username || 'Staff';
+        const id = `EXP-${randomUUID().slice(0, 12)}`;
+
+        await ensureDailyExpensesTable();
+        await prisma.$executeRawUnsafe(
+            `INSERT INTO daily_expenses (id, givenTo, amount, expenseDate, purpose, paymentType, createdBy)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            id,
+            givenTo,
+            amount,
+            parsedDate,
+            purpose,
+            paymentType || 'CASH',
+            createdBy
+        );
+
+        return NextResponse.json({
+            success: true,
+            data: {
+                id,
+                givenTo,
+                amount,
+                expenseDate: parsedDate.toISOString(),
+                purpose,
+                paymentType: paymentType || 'CASH',
+                createdBy,
+            },
+        });
+    } catch (error: any) {
+        console.error('Error creating daily expense:', error);
+        return NextResponse.json(
+            { success: false, error: error?.message || 'Failed to save daily expense' },
+            { status: 500 }
+        );
+    }
+}
+
 
 async function _hms_GET(request: NextRequest) {
     try {
@@ -171,21 +271,17 @@ async function _hms_GET(request: NextRequest) {
         const endDateParam = searchParams.get('endDate');
         const date = searchParams.get('date');
 
+        const hospitalTz = await getServerHospitalTimezone();
         let startDateTime: Date;
         let endDateTime: Date;
 
         if (startDateParam && endDateParam) {
-            startDateTime = new Date(startDateParam);
-            startDateTime.setHours(0, 0, 0, 0);
-
-            endDateTime = new Date(endDateParam);
-            endDateTime.setHours(23, 59, 59, 999);
+            startDateTime = parseHospitalDate(startDateParam, hospitalTz)!;
+            endDateTime = getHospitalDayRange(endDateParam, hospitalTz).end;
         } else if (date) {
-            startDateTime = new Date(date);
-            startDateTime.setHours(0, 0, 0, 0);
-
-            endDateTime = new Date(startDateTime);
-            endDateTime.setDate(endDateTime.getDate() + 1);
+            const range = getHospitalDayRange(date, hospitalTz);
+            startDateTime = range.start;
+            endDateTime = range.nextDay;
         } else {
             return NextResponse.json(
                 {
@@ -540,11 +636,47 @@ async function _hms_GET(request: NextRequest) {
 
         transactions.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
+        await ensureDailyExpensesTable();
+        const expenseRows = await prisma.$queryRaw<any[]>`
+            SELECT id, givenTo, amount, expenseDate, purpose, paymentType, createdBy, createdAt
+            FROM daily_expenses
+            WHERE expenseDate >= ${startDateTime}
+              AND expenseDate <= ${endDateTime}
+            ORDER BY expenseDate DESC
+        `.catch(() => []);
+
+        const expenses = (expenseRows || []).map((row) => ({
+            id: row.id,
+            givenTo: row.givenTo,
+            amount: Number(row.amount || 0),
+            expenseDate: row.expenseDate,
+            purpose: row.purpose,
+            paymentType: String(row.paymentType || 'CASH').toUpperCase(),
+            createdBy: row.createdBy || '',
+        }));
+
+        const expensesSummary = {
+            total: 0,
+            cash: 0,
+            upi: 0,
+            card: 0,
+            bankTransfer: 0,
+            count: expenses.length,
+        };
+        expenses.forEach((exp) => {
+            expensesSummary.total += exp.amount;
+            if (exp.paymentType === 'CASH') expensesSummary.cash += exp.amount;
+            else if (exp.paymentType === 'UPI') expensesSummary.upi += exp.amount;
+            else if (exp.paymentType === 'CARD') expensesSummary.card += exp.amount;
+            else expensesSummary.bankTransfer += exp.amount;
+        });
+
         return NextResponse.json({
             success: true,
             data: {
                 visits,
                 transactions,
+                expenses,
                 summary: {
                     grandTotal,
                     paymentModeTotals,
@@ -554,6 +686,8 @@ async function _hms_GET(request: NextRequest) {
                     opCollectionBreakdown,
                     ipCollectionBreakdown,
                     serviceBreakdown,
+                    expensesSummary,
+                    netCollectionTotal: grandTotal - expensesSummary.total,
                     totalVisits: visits.length,
                     totalItems: billingItems.length,
                     totalTransactions: transactions.length,
@@ -574,5 +708,6 @@ async function _hms_GET(request: NextRequest) {
 
 // Role-based authorization wrappers [C1, C2]
 export const GET = withAuth(_hms_GET, '*');
+export const POST = withAuth(_hms_POST, ['ADMIN', 'FRONT_DESK', 'RECEPTIONIST']);
 export const PUT = withAuth(_hms_PUT, ['ADMIN', 'DOCTOR', 'NURSE', 'FRONT_DESK', 'RECEPTIONIST', 'CASHIER', 'BILLING_CLERK']);
 export const DELETE = withAuth(_hms_DELETE, ['ADMIN', 'DOCTOR', 'NURSE', 'FRONT_DESK', 'RECEPTIONIST', 'CASHIER', 'BILLING_CLERK']);

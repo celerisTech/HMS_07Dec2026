@@ -198,16 +198,7 @@ function OPVisitDetailsContent() {
   const [treatmentExpectedDate, setTreatmentExpectedDate] = useState('');
 
   // Clinical History & Alerts (Auto-synced from OP Registration)
-  const [medicalHistory, setMedicalHistory] = useState<MedicalHistoryData>({
-    preExistingDiseases: '',
-    chronicConditions: '',
-    hasPastSurgeries: false,
-    pastSurgeries: '',
-    familyMedicalHistory: '',
-  });
-  const [medications, setMedications] = useState<MedicationItem[]>([]);
   const [prescribedMedications, setPrescribedMedications] = useState<any[]>([]);
-  const [allergies, setAllergies] = useState<AllergyItem[]>([]);
 
   // Case Sheet Form Fields (Common Universal Outpatient Layout)
   const [smoking, setSmoking] = useState<boolean | null>(null);
@@ -246,11 +237,11 @@ function OPVisitDetailsContent() {
   const [edema, setEdema] = useState(false);
   const [hydration, setHydration] = useState<'Fair' | 'Poor' | ''>('');
 
-  // Vitals Modifiers (All UNTICKED / EMPTY by default)
-  const [bpArm, setBpArm] = useState<'R' | 'L' | ''>('');
-  const [bpExtremity, setBpExtremity] = useState<'UL' | 'LL' | ''>('');
-  const [bpPosition, setBpPosition] = useState<'Sitting' | 'Supine' | ''>('');
-  const [spo2Source, setSpo2Source] = useState<'RA' | 'O2' | ''>('');
+  // Vitals Modifiers (Default: R, UL, Sitting, RA)
+  const [bpArm, setBpArm] = useState<'R' | 'L' | ''>('R');
+  const [bpExtremity, setBpExtremity] = useState<'UL' | 'LL' | ''>('UL');
+  const [bpPosition, setBpPosition] = useState<'Sitting' | 'Supine' | ''>('Sitting');
+  const [spo2Source, setSpo2Source] = useState<'RA' | 'O2' | ''>('RA');
   const [spo2FlowRate, setSpo2FlowRate] = useState('');
 
   // Systemic Examination (Predefined clinical defaults, editable anytime)
@@ -412,7 +403,15 @@ function OPVisitDetailsContent() {
     }
 
     if (Object.keys(autoInv).length === 0) return;
-    setInvestigationsState(prev => ({ ...autoInv, ...prev }));
+    setInvestigationsState(prev => {
+      const next: Record<string, any> = { ...autoInv };
+      Object.keys(prev || {}).forEach((k) => {
+        if (prev[k] !== undefined && prev[k] !== null && String(prev[k]).trim() !== '') {
+          next[k] = prev[k];
+        }
+      });
+      return next;
+    });
     if (autoInv.hb) setInvHb(prev => prev || autoInv.hb);
     if (autoInv.tlc) setInvTlc(prev => prev || autoInv.tlc);
     if (autoInv.plt) setInvPlt(prev => prev || autoInv.plt);
@@ -528,16 +527,20 @@ function OPVisitDetailsContent() {
         const cleanId = visitData.id;
         let syncedDraft: any = null;
         try {
-          const rawDraft = localStorage.getItem(`hms_casesheet_draft_${cleanId}`);
-          if (rawDraft) {
-            const parsedDraft = JSON.parse(rawDraft);
-            if (parsedDraft && parsedDraft.updatedAt && parsedDraft.payload) {
-              const serverUpdatedAt = visitData.updatedAt ? new Date(visitData.updatedAt).getTime() : 0;
-              // Apply local un-synced draft if it is newer than the persisted DB record
-              if (parsedDraft.updatedAt > serverUpdatedAt) {
-                syncedDraft = parsedDraft.payload;
-              } else {
-                localStorage.removeItem(`hms_casesheet_draft_${cleanId}`);
+          if (visitData.status === 'COMPLETED') {
+            localStorage.removeItem(`hms_casesheet_draft_${cleanId}`);
+          } else {
+            const rawDraft = localStorage.getItem(`hms_casesheet_draft_${cleanId}`);
+            if (rawDraft) {
+              const parsedDraft = JSON.parse(rawDraft);
+              if (parsedDraft && parsedDraft.updatedAt && parsedDraft.payload) {
+                const serverUpdatedAt = visitData.updatedAt ? new Date(visitData.updatedAt).getTime() : 0;
+                // Apply local un-synced draft if it is newer than the persisted DB record
+                if (parsedDraft.updatedAt > serverUpdatedAt) {
+                  syncedDraft = parsedDraft.payload;
+                } else {
+                  localStorage.removeItem(`hms_casesheet_draft_${cleanId}`);
+                }
               }
             }
           }
@@ -612,11 +615,12 @@ function OPVisitDetailsContent() {
           }
         });
 
-        // Set Co-morbidities: ONLY the conditions checked/saved, without dummy 'OTHERS' or 'Allergy'
-        const savedComorbidities = Array.isArray(notesData.comorbidities) ? notesData.comorbidities : [];
+        // Set Co-morbidities: use explicitly saved Case Sheet list when present, otherwise seed from registration
+        const hasSavedComorbidities = Array.isArray(notesData.comorbidities);
+        const savedComorbidities: string[] = hasSavedComorbidities ? notesData.comorbidities : [];
         const cleanSaved = savedComorbidities.filter((c: string) => c !== 'OTHERS' && c.toLowerCase() !== 'allergy');
         const cleanMapped = mappedCodes.filter((c: string) => c !== 'OTHERS' && c.toLowerCase() !== 'allergy');
-        const mergedComorbidities = Array.from(new Set([...cleanSaved, ...cleanMapped]));
+        const mergedComorbidities: string[] = hasSavedComorbidities ? Array.from(new Set(cleanSaved)) : Array.from(new Set(cleanMapped));
         setComorbidities(mergedComorbidities);
 
         // Auto-detect Smoking from OP Registration or saved notes
@@ -667,10 +671,22 @@ function OPVisitDetailsContent() {
           } catch {}
         }
 
-        // Individual condition durations from Triage or notes
+        // Individual condition durations from Triage or notes (support both Record<string,string> and legacy [{c,d}] array)
         let initDurations: Record<string, string> = {};
-        if (notesData.conditionDurations && typeof notesData.conditionDurations === 'object') {
+        if (Array.isArray(notesData.conditionDurations)) {
+          notesData.conditionDurations.forEach((item: any) => {
+            if (item && typeof item === 'object' && item.c && item.d !== undefined) {
+              initDurations[String(item.c)] = String(item.d);
+            }
+          });
+        } else if (notesData.conditionDurations && typeof notesData.conditionDurations === 'object') {
           initDurations = { ...notesData.conditionDurations };
+        } else if (Array.isArray(histNotes.conditionDurations)) {
+          histNotes.conditionDurations.forEach((item: any) => {
+            if (item && typeof item === 'object' && item.c && item.d !== undefined) {
+              initDurations[String(item.c)] = String(item.d);
+            }
+          });
         } else if (histNotes.conditionDurations && typeof histNotes.conditionDurations === 'object') {
           initDurations = { ...histNotes.conditionDurations };
         }
@@ -700,17 +716,19 @@ function OPVisitDetailsContent() {
         setConditionDurations(initDurations);
 
         // Past Surgeries from OP Registration, Triage, or notes
-        const initialPastSurgeries = (notesData.pastSurgeries && notesData.pastSurgeries.trim()) 
-          || (histNotes.pastSurgeries && histNotes.pastSurgeries.trim())
-          || hist.pastSurgeries 
-          || (hist.hasPastSurgeries === false ? 'None' : '');
+        const initialPastSurgeries = notesData.pastSurgeries !== undefined
+          ? String(notesData.pastSurgeries || '')
+          : ((histNotes.pastSurgeries && histNotes.pastSurgeries.trim())
+            || hist.pastSurgeries
+            || (hist.hasPastSurgeries === false ? 'None' : ''));
         setPastSurgeries(initialPastSurgeries || '');
 
         // Family Medical History from OP Registration, Triage, or notes
-        const initialFamilyHistory = (notesData.familyHistory && notesData.familyHistory.trim()) 
-          || (histNotes.familyHistory && histNotes.familyHistory.trim())
-          || hist.familyMedicalHistory 
-          || '';
+        const initialFamilyHistory = notesData.familyHistory !== undefined
+          ? String(notesData.familyHistory || '')
+          : ((histNotes.familyHistory && histNotes.familyHistory.trim())
+            || hist.familyMedicalHistory
+            || '');
         setFamilyHistory(initialFamilyHistory || '');
 
         // Regular Medications from OP Registration, Triage, or notes (one per line)
@@ -719,10 +737,11 @@ function OPVisitDetailsContent() {
           .map((m: any, idx: number) => `${idx + 1}. ${m.medicationName}${m.dosage ? ` ${m.dosage}` : ''}${m.frequency ? ` (${m.frequency})` : ''}`)
           .filter(Boolean)
           .join('\n');
-        const initialMeds = (notesData.regularMedications && notesData.regularMedications.trim()) 
-          || (histNotes.regularMedications && histNotes.regularMedications.trim())
-          || medsSummary 
-          || '';
+        const initialMeds = notesData.regularMedications !== undefined
+          ? String(notesData.regularMedications || '')
+          : ((histNotes.regularMedications && histNotes.regularMedications.trim())
+            || medsSummary
+            || '');
         setRegularMedicationsText(initialMeds || '');
 
         // Dynamic Examination State
@@ -750,10 +769,10 @@ function OPVisitDetailsContent() {
         }
         setVitalsState(mergedVitals);
         setVitalsOptionsState(vt.selectedOptions || {});
-        setBpArm(vt.bpArm || '');
-        setBpExtremity(vt.bpExtremity || '');
-        setBpPosition(vt.bpPosition || '');
-        setSpo2Source(vt.spo2Source || '');
+        setBpArm(vt.bpArm || 'R');
+        setBpExtremity(vt.bpExtremity || 'UL');
+        setBpPosition(vt.bpPosition || 'Sitting');
+        setSpo2Source(vt.spo2Source || 'RA');
         setSpo2FlowRate(vt.spo2FlowRate || '');
 
         // Systemic Exam (Use saved values if present, otherwise predefined normal defaults)
@@ -766,9 +785,9 @@ function OPVisitDetailsContent() {
             capSx[k] = sx[k];
           }
         });
-        const resolvedCvs = capitalizeFirstLetter(sx.cvs || 'S1, S2 heard, no murmurs');
-        const resolvedRs = capitalizeFirstLetter(sx.rs || 'Bilateral vesicular breath sounds');
-        const resolvedPa = capitalizeFirstLetter(sx.pa || 'Soft, non-tender, no organomegaly');
+        const resolvedCvs = sx.cvs !== undefined ? capitalizeFirstLetter(sx.cvs) : capitalizeFirstLetter('S1, S2 heard, no murmurs');
+        const resolvedRs = sx.rs !== undefined ? capitalizeFirstLetter(sx.rs) : capitalizeFirstLetter('Bilateral vesicular breath sounds');
+        const resolvedPa = sx.pa !== undefined ? capitalizeFirstLetter(sx.pa) : capitalizeFirstLetter('Soft, non-tender, no organomegaly');
         setSystemicState({
           ...capSx,
           cvs: resolvedCvs,
@@ -779,9 +798,7 @@ function OPVisitDetailsContent() {
         setRs(resolvedRs);
         setPa(resolvedPa);
         const cns = sx.cns || {};
-        const hasSavedCns = Boolean(
-          sx.cns && (cns.gcsE || cns.gcsV || cns.gcsM || cns.pupilsR || cns.pupilsL || cns.movingAll4Limbs === true || cns.pupilsRRtl === true || cns.pupilsLRtl === true)
-        );
+        const hasSavedCns = Boolean(sx.cns);
         setGcsE(cns.gcsE || (hasSavedCns ? '' : '4'));
         setGcsV(cns.gcsV || (hasSavedCns ? '' : '5'));
         setGcsM(cns.gcsM || (hasSavedCns ? '' : '6'));
@@ -972,19 +989,25 @@ function OPVisitDetailsContent() {
 
   const handleQuickAddDiagnosis = (diagName: string, preferCode?: string) => {
     // 1. Append to Rich Text Diagnosis editor
-    setVisit((prev: any) => {
-      const existing = (prev?.diagnosis || '').trim();
-      const line = `<div>• ${diagName}</div>`;
-      return {
-        ...prev,
-        diagnosis: existing ? `${existing}<br/>${line}` : line,
-      };
-    });
-
-    // 2. Find and add to ICD-10 table automatically
+    // 1. Find best matching ICD-10 entry first so Diagnosis text and ICD-10 table stay 100% aligned
     const results = searchICD10InMemory(preferCode || diagName, 'All', 5);
     const item = results.length > 0 ? results[0] : null;
+    const displayLine = item
+      ? (item.section || `${item.code} - ${item.description}`)
+      : diagName;
 
+    const appendDiagnosisHtml = (prevHtml: string | undefined, newLinesHtml: string) => {
+      const raw = (prevHtml || '').trim();
+      const plain = raw.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, '').trim();
+      return plain ? `${raw}${newLinesHtml}` : newLinesHtml;
+    };
+
+    setVisit((prev: any) => ({
+      ...prev,
+      diagnosis: appendDiagnosisHtml(prev?.diagnosis, `<div>• ${displayLine}</div>`),
+    }));
+
+    // 2. Add to ICD-10 table automatically
     if (item && !icd10Diagnoses.some(d => d.code.toLowerCase() === item.code.toLowerCase())) {
       setIcd10Diagnoses((prev) => [
         ...prev,
@@ -999,49 +1022,55 @@ function OPVisitDetailsContent() {
           additionalFindings: ''
         }
       ]);
-      toast.success(`Added "${diagName}" and linked ICD-10 [${item.code}]`);
+      toast.success(`Added "${displayLine}" and linked ICD-10 [${item.code}]`);
     } else {
-      toast.success(`Added "${diagName}" to Diagnosis`);
+      toast.success(`Added "${displayLine}" to Diagnosis`);
     }
   };
 
   const handleApplyDiagnosis = (selected: string[]) => {
     if (!selected || selected.length === 0) return;
-    const lines = selected.map((d) => `<div>• ${d}</div>`).join('');
-    setVisit((prev: any) => {
-      const existing = (prev?.diagnosis || '').trim();
-      return {
-        ...prev,
-        diagnosis: existing ? `${existing}<br/>${lines}` : lines,
-      };
+
+    // Auto-match each picked diagnosis to its exact ICD-10 entry so Diagnosis text & ICD-10 table match
+    const newIcdRows: StructuredDiagnosis[] = [];
+    const linesArr: string[] = [];
+
+    selected.forEach((d) => {
+      const results = searchICD10InMemory(d, 'All', 5);
+      const item = results.length > 0 ? results[0] : null;
+      const sectionLabel = item ? (item.section || `${item.code} - ${item.description}`) : d;
+      linesArr.push(`<div>• ${sectionLabel}</div>`);
+
+      if (item &&
+          !icd10Diagnoses.some(ex => ex.code.toLowerCase() === item.code.toLowerCase()) &&
+          !newIcdRows.some(ex => ex.code.toLowerCase() === item.code.toLowerCase())) {
+        newIcdRows.push({
+          id: `pick-${Date.now()}-${Math.random()}`,
+          code: item.code,
+          description: item.description,
+          chapter: item.chapter,
+          sectionRef: item.sectionRef,
+          section: item.section || `${item.code} - ${item.description}`,
+          subSection: item.subSection || '',
+          additionalFindings: ''
+        });
+      }
     });
 
-    // Auto link into structured ICD-10 table if matching codes found
-    const newIcdRows: StructuredDiagnosis[] = [];
-    selected.forEach((d) => {
-      const results = searchICD10InMemory(d, 'All', 3);
-      if (results.length > 0) {
-        const item = results[0];
-        if (!icd10Diagnoses.some(ex => ex.code.toLowerCase() === item.code.toLowerCase()) &&
-            !newIcdRows.some(ex => ex.code.toLowerCase() === item.code.toLowerCase())) {
-          newIcdRows.push({
-            id: `pick-${Date.now()}-${Math.random()}`,
-            code: item.code,
-            description: item.description,
-            chapter: item.chapter,
-            sectionRef: item.sectionRef,
-            section: item.section,
-            subSection: item.subSection || '',
-            additionalFindings: ''
-          });
-        }
-      }
+    const lines = linesArr.join('');
+    setVisit((prev: any) => {
+      const raw = (prev?.diagnosis || '').trim();
+      const plain = raw.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, '').trim();
+      return {
+        ...prev,
+        diagnosis: plain ? `${raw}${lines}` : lines,
+      };
     });
 
     if (newIcdRows.length > 0) {
       setIcd10Diagnoses((prev) => [...prev, ...newIcdRows]);
     }
-    toast.success(`Applied ${selected.length} diagnosis(es) from Specialty Picklist`);
+    toast.success(`Applied ${selected.length} diagnosis(es) with ICD-10 codes`);
   };
 
   // ── ICD-10 Dynamic Handlers (matching Image 1 & 2) ──
@@ -1093,11 +1122,16 @@ function OPVisitDetailsContent() {
 
     setIcd10Diagnoses(prev => [...prev, newEntry]);
 
-    // Append to diagnosis rich text if not already present
-    const addLine = `• ${newEntry.section}${newEntry.additionalFindings ? ` (Findings: ${newEntry.additionalFindings})` : ''}`;
-    const curr = visit?.diagnosis?.trim() || '';
-    const updated = curr ? `${curr}\n${addLine}` : addLine;
-    setVisit({ ...visit, diagnosis: updated });
+    // Append to diagnosis rich text cleanly
+    const addLineHtml = `<div>• ${newEntry.section}${newEntry.additionalFindings ? ` (Findings: ${newEntry.additionalFindings})` : ''}</div>`;
+    setVisit((prev: any) => {
+      const raw = (prev?.diagnosis || '').trim();
+      const plain = raw.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, '').trim();
+      return {
+        ...prev,
+        diagnosis: plain ? `${raw}${addLineHtml}` : addLineHtml,
+      };
+    });
 
     // Reset inputs
     setIcd10Input('');
@@ -1342,18 +1376,23 @@ function OPVisitDetailsContent() {
   const buildSavePayload = useCallback(() => {
     if (!visit?.id) return null;
 
-    const condDurations = comorbidities
+    const condDurationsList = comorbidities
       .map(c => {
         const d = getConditionDuration(c);
         return d ? { c, d } : null;
       })
       .filter(Boolean) as { c: string; d: string }[];
 
+    const condDurationsMap: Record<string, string> = {};
+    condDurationsList.forEach(({ c, d }) => {
+      condDurationsMap[c] = d;
+    });
+
     let durationsSummary = '';
-    if (condDurations.length === 1) {
-      durationsSummary = condDurations[0].d;
-    } else if (condDurations.length > 1) {
-      durationsSummary = condDurations.map(x => `${x.c}: ${x.d}`).join(', ');
+    if (condDurationsList.length === 1) {
+      durationsSummary = condDurationsList[0].d;
+    } else if (condDurationsList.length > 1) {
+      durationsSummary = condDurationsList.map(x => `${x.c}: ${x.d}`).join(', ');
     }
 
     const structuredNotes = JSON.stringify({
@@ -1363,7 +1402,7 @@ function OPVisitDetailsContent() {
       allergyDetails,
       comorbidities,
       duration: durationsSummary || duration,
-      conditionDurations,
+      conditionDurations: condDurationsMap,
       pastSurgeries,
       familyHistory,
       regularMedications: regularMedicationsText,
@@ -1411,9 +1450,6 @@ function OPVisitDetailsContent() {
       temperature: visit.temperature,
       notes: structuredNotes,
       reviewDate: reviewDate || null,
-      medicalHistory,
-      medications,
-      allergies,
     };
   }, [
     visit,
@@ -1442,9 +1478,6 @@ function OPVisitDetailsContent() {
     reviewDate,
     icd10Diagnoses,
     advisedTreatments,
-    medicalHistory,
-    medications,
-    allergies,
   ]);
 
   const performSaveConsultation = useCallback(async (opts?: { silent?: boolean; isAutoSave?: boolean }): Promise<boolean> => {
@@ -1457,6 +1490,9 @@ function OPVisitDetailsContent() {
     const payload = buildSavePayload();
     if (!payload) return false;
 
+    const savedStr = JSON.stringify(payload);
+    let hasNewerEdits = false;
+
     isSavingRef.current = true;
     setSavingConsultation(true);
     if (isAutoSave) {
@@ -1468,26 +1504,27 @@ function OPVisitDetailsContent() {
     try {
       const result = await opVisitService.updateVisit(visit.id, payload as any);
       if (result.success) {
-        lastSavedPayloadStrRef.current = JSON.stringify(payload);
-        latestPayloadRef.current = payload;
-        latestVisitIdRef.current = visit.id;
-        isDirtyRef.current = false;
-        setAutoSaveStatus('saved');
-        setLastSavedTime(new Date());
-        try {
-          localStorage.removeItem(`hms_casesheet_draft_${visit.id}`);
-        } catch {}
+        lastSavedPayloadStrRef.current = savedStr;
+        const currentLatestStr = latestPayloadRef.current ? JSON.stringify(latestPayloadRef.current) : savedStr;
+        hasNewerEdits = currentLatestStr !== savedStr;
+
+        if (!hasNewerEdits) {
+          latestPayloadRef.current = payload;
+          latestVisitIdRef.current = visit.id;
+          isDirtyRef.current = false;
+          setAutoSaveStatus('saved');
+          setLastSavedTime(new Date());
+          try {
+            localStorage.removeItem(`hms_casesheet_draft_${visit.id}`);
+          } catch {}
+        } else {
+          isDirtyRef.current = true;
+          setAutoSaveStatus('saving');
+        }
 
         if (!isSilent) {
           toast.success('Patient consultation saved successfully', { id: 'save-consultation' });
         }
-        setVisit((prev: any) => ({
-          ...prev,
-          notes: payload.notes,
-          diagnosis: payload.diagnosis,
-          chiefComplaint: payload.chiefComplaint,
-          postDiagnosticSummary: payload.postDiagnosticSummary,
-        }));
         return true;
       } else {
         if (!isSilent) {
@@ -1505,6 +1542,13 @@ function OPVisitDetailsContent() {
     } finally {
       isSavingRef.current = false;
       setSavingConsultation(false);
+      if (hasNewerEdits && performSaveConsultationRef.current) {
+        setTimeout(() => {
+          if (isDirtyRef.current && !isSavingRef.current && performSaveConsultationRef.current) {
+            performSaveConsultationRef.current({ silent: true, isAutoSave: true });
+          }
+        }, 300);
+      }
     }
   }, [visit?.id, isCompleted, canEditCaseSheet, buildSavePayload]);
 
@@ -1535,6 +1579,9 @@ function OPVisitDetailsContent() {
           latestPayloadRef.current = finalPayload;
           isDirtyRef.current = false;
         }
+        try {
+          localStorage.removeItem(`hms_casesheet_draft_${visit.id}`);
+        } catch {}
         setVisit({ ...visit, ...(finalPayload ? { notes: finalPayload.notes } : {}), status: 'COMPLETED' });
         toast.success('Consultation completed and locked');
         router.push(returnUrl || '/op/visits');
@@ -1742,7 +1789,8 @@ function OPVisitDetailsContent() {
       treatmentName: t.treatmentName,
       quantity: t.quantity,
       rate: t.rate,
-      notes: t.notes
+      notes: t.notes,
+      expectedDate: t.expectedDate || ''
     }));
 
     // 5. Follow-up review date
@@ -2221,7 +2269,42 @@ function OPVisitDetailsContent() {
       </div>
 
       {/* ── Main Workspace Container ────────────────────────────────────────── */}
-      <div className="flex-1 max-w-6xl w-full mx-auto px-4 py-4 space-y-4 pb-16">
+      <div className={`flex-1 max-w-6xl w-full mx-auto px-4 py-4 space-y-4 pb-16 ${isCompleted ? 'op-casesheet-completed' : ''}`}>
+        {isCompleted && (
+          <style>{`
+            .op-casesheet-completed input:disabled:not([type="checkbox"]):not([type="radio"]),
+            .op-casesheet-completed textarea:disabled,
+            .op-casesheet-completed select:disabled {
+              opacity: 1 !important;
+              color: #0f172a !important;
+              -webkit-text-fill-color: #0f172a !important;
+              font-weight: 600 !important;
+            }
+            .op-casesheet-completed input:disabled::placeholder,
+            .op-casesheet-completed textarea:disabled::placeholder {
+              color: #94a3b8 !important;
+              -webkit-text-fill-color: #94a3b8 !important;
+              font-weight: 400 !important;
+            }
+            .op-casesheet-completed input[type="checkbox"]:disabled:checked,
+            .op-casesheet-completed input[type="radio"]:disabled:checked {
+              opacity: 1 !important;
+            }
+            .op-casesheet-completed input[type="checkbox"]:disabled:not(:checked),
+            .op-casesheet-completed input[type="radio"]:disabled:not(:checked) {
+              opacity: 0.45 !important;
+            }
+            .op-casesheet-completed label:has(input:disabled:checked),
+            .op-casesheet-completed input:disabled:checked + span {
+              color: #0f172a !important;
+              font-weight: 700 !important;
+              opacity: 1 !important;
+            }
+            .op-casesheet-completed label:has(input:disabled:not(:checked)) {
+              color: #94a3b8 !important;
+            }
+          `}</style>
+        )}
         
         {/* FollowUp Banner */}
         {visit?.patient && visit?.followUps && visit.followUps.length > 0 && (
@@ -2594,14 +2677,17 @@ function OPVisitDetailsContent() {
                           saturation: visit?.saturation,
                           weight: visit?.weight,
                         }}
-                        onApply={(text) => setVisit({ ...visit, chiefComplaint: text })}
+                        onApply={(text) => setVisit((prev: any) => ({ ...prev, chiefComplaint: text }))}
                       />
                     )}
                   </div>
 
                   <textarea
                     value={visit?.chiefComplaint || ''}
-                    onChange={(e) => setVisit({ ...visit, chiefComplaint: e.target.value })}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setVisit((prev: any) => ({ ...prev, chiefComplaint: val }));
+                    }}
                     disabled={isReadOnly}
                     rows={8}
                     placeholder="Record chief complaints and duration (e.g. Fever x 3 days, cough, throat pain)..."
@@ -2645,11 +2731,11 @@ function OPVisitDetailsContent() {
                           type="button"
                           onClick={() => {
                             const sentence = formatComplaintSentence(chip);
-                            const existing = visit?.chiefComplaint?.trim();
-                            const updated = existing
-                              ? `${existing}\n${sentence}`
-                              : sentence;
-                            setVisit({ ...visit, chiefComplaint: updated });
+                            setVisit((prev: any) => {
+                              const existing = prev?.chiefComplaint?.trim();
+                              const updated = existing ? `${existing}\n${sentence}` : sentence;
+                              return { ...prev, chiefComplaint: updated };
+                            });
                           }}
                           className="text-[10px] bg-slate-100 text-slate-700 hover:bg-teal-50 hover:text-teal-800 border border-slate-200 rounded px-1.5 py-0.5 cursor-pointer"
                         >
@@ -3169,6 +3255,7 @@ function OPVisitDetailsContent() {
             <DiagnosticResultsSummary
               diagnosticOrders={visit?.diagnosticOrders || []}
               patient={visit?.patient}
+              doctorName={visit?.doctor ? `Dr. ${visit.doctor.firstName} ${visit.doctor.lastName || ''}`.trim() : undefined}
               onViewImage={setExpandedImage}
               onOrderMore={() => setActiveTab('investigation')}
             />
@@ -3233,27 +3320,35 @@ function OPVisitDetailsContent() {
 
             {/* ── Choose from the Diagnosis list (Quick Clinical Favorites & ICD-10) ── */}
             <div className="space-y-3 pt-2 border-t border-slate-200">
-              <div className="flex items-center justify-between">
-                <button
-                  type="button"
-                  onClick={() => setShowDiagnosisPicklist(true)}
-                  className="text-xs font-bold text-[#b85a1a] hover:text-[#923f0c] hover:underline flex items-center gap-1.5 cursor-pointer group transition-colors text-left"
-                  title="Click to open Choose From The Diagnosis List picklist modal"
-                >
-                  <Plus size={13} className="text-[#b85a1a] stroke-[3] group-hover:scale-125 transition-transform" />
-                  <span className="underline decoration-[#b85a1a]/40 hover:decoration-[#b85a1a]">
-                    Choose from the Diagnosis list
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowDiagnosisPicklist(true)}
-                  className="text-[11px] font-semibold text-teal-700 hover:text-teal-900 hover:underline flex items-center gap-1 cursor-pointer"
-                >
-                  <Plus size={12} className="stroke-[3]" />
-                  Open Specialty Picklist
-                </button>
-              </div>
+              {!isReadOnly ? (
+                <div className="flex items-center justify-between">
+                  <button
+                    type="button"
+                    onClick={() => setShowDiagnosisPicklist(true)}
+                    className="text-xs font-bold text-[#b85a1a] hover:text-[#923f0c] hover:underline flex items-center gap-1.5 cursor-pointer group transition-colors text-left"
+                    title="Click to open Choose From The Diagnosis List picklist modal"
+                  >
+                    <Plus size={13} className="text-[#b85a1a] stroke-[3] group-hover:scale-125 transition-transform" />
+                    <span className="underline decoration-[#b85a1a]/40 hover:decoration-[#b85a1a]">
+                      Choose from the Diagnosis list
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowDiagnosisPicklist(true)}
+                    className="text-[11px] font-semibold text-teal-700 hover:text-teal-900 hover:underline flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus size={12} className="stroke-[3]" />
+                    Open Specialty Picklist
+                  </button>
+                </div>
+              ) : (
+                icd10Diagnoses.length > 0 && (
+                  <div className="text-xs font-bold text-slate-700">
+                    Recorded Diagnoses (ICD-10)
+                  </div>
+                )
+              )}
 
              
               {/* Input Row: ICD10 + Additional Findings + Add button (Image 1) */}
@@ -3883,7 +3978,7 @@ function OPVisitDetailsContent() {
 
       {/* ── Diagnosis Picklist Modal ── */}
       <DiagnosisPicklistModal
-        isOpen={showDiagnosisPicklist}
+        isOpen={showDiagnosisPicklist && !isReadOnly}
         onClose={() => setShowDiagnosisPicklist(false)}
         onApply={handleApplyDiagnosis}
         currentValue={visit?.diagnosis || ''}

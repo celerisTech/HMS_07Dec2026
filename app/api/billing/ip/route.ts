@@ -6,23 +6,29 @@ import { ipBillSchema } from '@/lib/validations/billing';
 import { BillType, PaymentMode } from 'prisma-client-custom';
 import { getNextSequenceValue } from '@/lib/services/sequence.service';
 
-// Generate unique bill number: IPB-YYYYMMDD-XXXX
+// Generate continuous sequential IP bill number across days: IP000001, IP000002, ...
 async function generateBillNumber(): Promise<string> {
-  const today = new Date();
-  const dateStr = today.toISOString().split('T')[0].replace(/-/g, '');
-  const prefix = `IPB-${dateStr}-`;
+  const prefix = 'IP';
 
-  const sequence = await getNextSequenceValue(`IPB-${dateStr}`, async () => {
-    const lastBill = await prisma.bill.findFirst({
+  const sequence = await getNextSequenceValue('IP-BILL', async () => {
+    const recentBills = await prisma.bill.findMany({
       where: { billNumber: { startsWith: prefix } },
-      orderBy: { billNumber: 'desc' },
+      orderBy: { createdAt: 'desc' },
       select: { billNumber: true },
+      take: 100,
     });
-    const lastSequence = lastBill ? parseInt(lastBill.billNumber.split('-')[2] || '0', 10) : 0;
-    return !isNaN(lastSequence) ? lastSequence : 0;
+    let maxNum = 0;
+    for (const b of recentBills) {
+      const match = b.billNumber.match(/^IP(\d+)$/);
+      if (match) {
+        const num = parseInt(match[1], 10);
+        if (!isNaN(num) && num > maxNum) maxNum = num;
+      }
+    }
+    return maxNum;
   });
 
-  const sequenceStr = sequence.toString().padStart(4, '0');
+  const sequenceStr = sequence.toString().padStart(6, '0');
   return `${prefix}${sequenceStr}`;
 }
 

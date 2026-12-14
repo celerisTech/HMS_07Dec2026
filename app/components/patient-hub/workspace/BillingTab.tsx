@@ -115,7 +115,7 @@ export default function BillingTab({ patientId }: BillingTabProps) {
             Total Billed
           </div>
           <div className="text-xl font-bold text-slate-900 mt-1">
-            ₹{financials.totalBilled.toLocaleString()}
+            ₹{financials.totalBilled.toLocaleString('en-IN')}
           </div>
           <div className="text-[11px] text-slate-400 mt-0.5">
             Across {bills.length} invoice{bills.length === 1 ? '' : 's'}
@@ -128,7 +128,7 @@ export default function BillingTab({ patientId }: BillingTabProps) {
             Total Settled
           </div>
           <div className="text-xl font-bold text-emerald-700 mt-1">
-            ₹{financials.totalPaid.toLocaleString()}
+            ₹{financials.totalPaid.toLocaleString('en-IN')}
           </div>
           <div className="text-[11px] text-slate-400 mt-0.5">
             Confirmed cashier receipts
@@ -152,7 +152,7 @@ export default function BillingTab({ patientId }: BillingTabProps) {
             )}
           </div>
           <div className="text-xl font-bold mt-1">
-            ₹{financials.outstandingAmount.toLocaleString()}
+            ₹{financials.outstandingAmount.toLocaleString('en-IN')}
           </div>
           <div className="mt-1">
             <button
@@ -193,7 +193,7 @@ export default function BillingTab({ patientId }: BillingTabProps) {
                   <span className="text-slate-500 ml-2">Type: {r.requestType}</span>
                 </div>
                 <div className="font-bold text-slate-900">
-                  ₹{r.amount.toLocaleString()}
+                  ₹{r.amount.toLocaleString('en-IN')}
                 </div>
               </div>
             ))}
@@ -262,11 +262,11 @@ export default function BillingTab({ patientId }: BillingTabProps) {
                     <div className="flex items-center gap-3 self-end sm:self-center">
                       <div className="text-right">
                         <div className="font-bold text-slate-900 text-sm">
-                          ₹{bill.totalAmount.toLocaleString()}
+                          ₹{bill.totalAmount.toLocaleString('en-IN')}
                         </div>
                         {!isPaid && bill.balanceAmount > 0 ? (
                           <div className="text-[11px] text-amber-700 font-semibold">
-                            Due: ₹{bill.balanceAmount.toLocaleString()}
+                            Due: ₹{bill.balanceAmount.toLocaleString('en-IN')}
                           </div>
                         ) : isPaid ? (
                           <div className="text-[10px] text-emerald-700 font-medium">
@@ -299,24 +299,24 @@ export default function BillingTab({ patientId }: BillingTabProps) {
                               <tr key={item.id}>
                                 <td className="p-2 font-medium text-slate-900">{item.description}</td>
                                 <td className="p-2 text-center text-slate-600">{item.quantity}</td>
-                                <td className="p-2 text-right text-slate-600">₹{item.unitPrice.toLocaleString()}</td>
-                                <td className="p-2 text-right font-semibold text-slate-900">₹{item.totalPrice.toLocaleString()}</td>
+                                <td className="p-2 text-right text-slate-600">₹{item.unitPrice.toLocaleString('en-IN')}</td>
+                                <td className="p-2 text-right font-semibold text-slate-900">₹{item.totalPrice.toLocaleString('en-IN')}</td>
                               </tr>
                             ))}
                           </tbody>
                           <tfoot className="bg-slate-50/70 border-t border-slate-200 font-semibold text-xs">
                             <tr>
                               <td colSpan={3} className="p-2 text-right text-slate-600">Total Billed:</td>
-                              <td className="p-2 text-right font-bold text-slate-900">₹{bill.totalAmount.toLocaleString()}</td>
+                              <td className="p-2 text-right font-bold text-slate-900">₹{bill.totalAmount.toLocaleString('en-IN')}</td>
                             </tr>
                             <tr>
                               <td colSpan={3} className="p-2 text-right text-slate-600">Amount Paid:</td>
-                              <td className="p-2 text-right font-bold text-emerald-700">₹{bill.paidAmount.toLocaleString()}</td>
+                              <td className="p-2 text-right font-bold text-emerald-700">₹{bill.paidAmount.toLocaleString('en-IN')}</td>
                             </tr>
                             {bill.balanceAmount > 0 && (
                               <tr className="text-amber-800">
                                 <td colSpan={3} className="p-2 text-right font-bold">Balance Remaining:</td>
-                                <td className="p-2 text-right font-bold">₹{bill.balanceAmount.toLocaleString()}</td>
+                                <td className="p-2 text-right font-bold">₹{bill.balanceAmount.toLocaleString('en-IN')}</td>
                               </tr>
                             )}
                           </tfoot>

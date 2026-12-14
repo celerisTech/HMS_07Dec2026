@@ -615,7 +615,10 @@ export default function SettingsPricingPage() {
                     dateFormat: result.data.time_settings.dateFormat || 'DD/MM/YYYY'
                 });
                 if (typeof window !== 'undefined') {
+                    localStorage.setItem('hospital_timezone', result.data.time_settings.timezone || 'Asia/Kolkata');
                     localStorage.setItem('hospital_time_format', result.data.time_settings.timeFormat || '24H');
+                    localStorage.setItem('hospital_date_format', result.data.time_settings.dateFormat || 'DD/MM/YYYY');
+                    window.dispatchEvent(new Event('hospital-time-config-updated'));
                 }
             }
         } catch (err) {
@@ -640,7 +643,10 @@ export default function SettingsPricingPage() {
             const result = await res.json();
             if (result.success) {
                 if (typeof window !== 'undefined') {
+                    localStorage.setItem('hospital_timezone', timeSettings.timezone || 'Asia/Kolkata');
                     localStorage.setItem('hospital_time_format', timeSettings.timeFormat);
+                    localStorage.setItem('hospital_date_format', timeSettings.dateFormat || 'DD/MM/YYYY');
+                    window.dispatchEvent(new Event('hospital-time-config-updated'));
                 }
                 toast.success('Hospital Timezone & Clock Standard saved successfully!', { id: loadingToast });
             } else {

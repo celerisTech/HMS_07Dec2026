@@ -4,6 +4,8 @@ export const dynamic = 'force-dynamic';
 import { prisma } from '@/lib/prisma';
 import { DayOfWeek } from 'prisma-client-custom';
 import { serverCache } from '@/lib/services/server-cache.service';
+import { getServerHospitalTimezone } from '@/lib/services/hospital-time.service';
+import { getHospitalDayRange, getHospitalWeekday } from '@/lib/utils/time';
 
 async function _hms_GET(request: NextRequest) {
     try {
@@ -21,11 +23,9 @@ async function _hms_GET(request: NextRequest) {
         const payload = await serverCache.getOrSet(
             `doctors:available:${dateStr}`,
             async () => {
-                const [year, month, day] = dateStr.split('-').map(Number);
-                const startOfDay = new Date(year, month - 1, day, 0, 0, 0, 0);
-                const endOfDay = new Date(year, month - 1, day + 1, 0, 0, 0, 0);
-                const days: DayOfWeek[] = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
-                const dayOfWeek = days[startOfDay.getDay()];
+                const hospitalTz = await getServerHospitalTimezone();
+                const { start: startOfDay, nextDay: endOfDay } = getHospitalDayRange(dateStr, hospitalTz);
+                const dayOfWeek = getHospitalWeekday(startOfDay, hospitalTz) as DayOfWeek;
 
                 // 1. Get all active doctors with lean select (excludes photoUrl LongText)
                 const doctors = await prisma.employee.findMany({

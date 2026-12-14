@@ -1,9 +1,13 @@
-import { withAuth } from '@/lib/api-auth';
+import { withAuth, AuthenticatedRequest } from '@/lib/api-auth';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { OPVisitStatus } from 'prisma-client-custom';
 import { ensureAppointmentsTable } from '@/lib/appointments-db';
 import { serverCache } from '@/lib/services/server-cache.service';
+import { generatePaymentRequestNumber } from '@/lib/utils/cashier';
+import { invalidateOpVisitsCache, invalidateOpStatsCache } from '@/lib/services/op-visit-cache';
+import { getServerHospitalTimezone } from '@/lib/services/hospital-time.service';
+import { getHospitalDayRange } from '@/lib/utils/time';
 import crypto from 'crypto';
 
 export const dynamic = 'force-dynamic';
@@ -154,7 +158,32 @@ async function _hms_PATCH(
         } = body;
 
         const currentVisit = await prisma.oPVisit.findUnique({
-            where: { id: params.id }
+            where: { id: params.id },
+            include: {
+                patient: {
+                    select: {
+                        id: true,
+                        patientId: true,
+                        firstName: true,
+                        lastName: true,
+                    }
+                },
+                doctor: {
+                    select: {
+                        id: true,
+                        firstName: true,
+                        lastName: true,
+                        consultationFee: true,
+                    }
+                },
+                bills: {
+                    include: { items: true },
+                    orderBy: { createdAt: 'desc' }
+                },
+                paymentRequests: {
+                    orderBy: { createdAt: 'desc' }
+                }
+            }
         });
 
         if (!currentVisit) {
@@ -164,8 +193,118 @@ async function _hms_PATCH(
             );
         }
 
+        const authUser = (request as AuthenticatedRequest).user;
         const updateData: any = {};
-        if (doctorId !== undefined) updateData.doctorId = doctorId;
+        let doctorChangeInfo: {
+            oldDoctorId: string;
+            oldDoctorName: string;
+            oldFee: number;
+            newDoctorId: string;
+            newDoctorName: string;
+            newFee: number;
+            netPaidConsultAmount: number;
+            balance: number;
+            oldTokenNumber: number;
+            newTokenNumber: number;
+            newDoctorRecord: any;
+            visitDayStart: Date;
+            visitDayEnd: Date;
+        } | null = null;
+
+        if (doctorId !== undefined) {
+            updateData.doctorId = doctorId;
+            if (doctorId && doctorId !== currentVisit.doctorId) {
+                const newDoctor = await prisma.employee.findUnique({
+                    where: { id: doctorId },
+                    select: {
+                        id: true,
+                        employeeCode: true,
+                        firstName: true,
+                        lastName: true,
+                        specialization: true,
+                        qualification: true,
+                        consultationFee: true,
+                    }
+                });
+                if (!newDoctor) {
+                    return NextResponse.json(
+                        { success: false, error: 'Selected doctor not found' },
+                        { status: 404 }
+                    );
+                }
+
+                const hospitalTz = await getServerHospitalTimezone();
+                const { start: visitDayStart, nextDay: visitDayEnd } = getHospitalDayRange(currentVisit.visitDate, hospitalTz);
+
+                const lastTokenRow = await prisma.oPVisit.findFirst({
+                    where: {
+                        doctorId,
+                        visitDate: { gte: visitDayStart, lt: visitDayEnd },
+                    },
+                    orderBy: { tokenNumber: 'desc' },
+                    select: { tokenNumber: true },
+                });
+                const newTokenNumber = lastTokenRow ? lastTokenRow.tokenNumber + 1 : 1;
+                updateData.tokenNumber = newTokenNumber;
+
+                const oldFee = Number(currentVisit.doctor?.consultationFee || 0);
+                const newFee = Number(newDoctor.consultationFee || 0);
+                const oldDoctorName = currentVisit.doctor
+                    ? `Dr. ${currentVisit.doctor.firstName} ${currentVisit.doctor.lastName || ''}`.trim()
+                    : 'Previous Doctor';
+                const newDoctorName = `Dr. ${newDoctor.firstName} ${newDoctor.lastName || ''}`.trim();
+
+                // Compute net consultation amount already paid for this visit
+                const allReqs = Array.isArray(currentVisit.paymentRequests) ? currentVisit.paymentRequests : [];
+                const paidReqs = allReqs.filter((r: any) => (r.status || '').toUpperCase() === 'PAID');
+                let netPaidConsultAmount = 0;
+                if (paidReqs.length > 0) {
+                    for (const pr of paidReqs) {
+                        const rType = (pr.requestType || '').toUpperCase();
+                        if (rType === 'CONSULTATION') {
+                            netPaidConsultAmount += Math.max(0, Number(pr.amount || 0) - Number(pr.registrationFee || 0));
+                        } else if (rType === 'DOCTOR_CHANGE_EXTRA') {
+                            netPaidConsultAmount += Number(pr.amount || 0);
+                        } else if (rType === 'DOCTOR_CHANGE_REFUND') {
+                            netPaidConsultAmount -= Number(pr.amount || 0);
+                        }
+                    }
+                } else {
+                    const paidBills = (currentVisit.bills || []).filter((b: any) => (b.paymentStatus || '').toUpperCase() === 'PAID');
+                    for (const b of paidBills) {
+                        if (Array.isArray(b.items) && b.items.length > 0) {
+                            for (const it of b.items) {
+                                const desc = (it.description || '').toLowerCase();
+                                if (desc.includes('consultation') || desc.includes('doctor change')) {
+                                    netPaidConsultAmount += Number(it.amount || 0);
+                                }
+                            }
+                        }
+                    }
+                    if (netPaidConsultAmount === 0 && (currentVisit.status !== 'REGISTERED' || currentVisit.currentStation !== 'BILLING')) {
+                        netPaidConsultAmount = oldFee;
+                    }
+                }
+                netPaidConsultAmount = Math.round(netPaidConsultAmount * 100) / 100;
+                const balance = Math.round((newFee - netPaidConsultAmount) * 100) / 100;
+
+                doctorChangeInfo = {
+                    oldDoctorId: currentVisit.doctorId,
+                    oldDoctorName,
+                    oldFee,
+                    newDoctorId: newDoctor.id,
+                    newDoctorName,
+                    newFee,
+                    netPaidConsultAmount,
+                    balance,
+                    oldTokenNumber: currentVisit.tokenNumber,
+                    newTokenNumber,
+                    newDoctorRecord: newDoctor,
+                    visitDayStart,
+                    visitDayEnd,
+                };
+            }
+        }
         if (visitType !== undefined) updateData.visitType = visitType;
 
         // Ensure structured notes are merged cleanly from body
@@ -232,30 +371,173 @@ async function _hms_PATCH(
         if (currentStation !== undefined) updateData.currentStation = currentStation;
         if (investigationDepts !== undefined) updateData.investigationDepts = investigationDepts;
 
-        const updatedVisit = await prisma.oPVisit.update({
-            where: { id: params.id },
-            data: updateData,
-            include: {
-                patient: {
+        let updatedVisit: any = null;
+        for (let attempt = 0; attempt < 4; attempt++) {
+            try {
+                updatedVisit = await prisma.oPVisit.update({
+                    where: { id: params.id },
+                    data: updateData,
                     include: {
-                        medicalHistory: true,
-                        regularMedications: true,
-                        allergies: true
+                        patient: {
+                            include: {
+                                medicalHistory: true,
+                                regularMedications: true,
+                                allergies: true
+                            }
+                        },
+                        doctor: {
+                            select: {
+                                id: true,
+                                employeeCode: true,
+                                firstName: true,
+                                lastName: true,
+                                specialization: true,
+                                qualification: true,
+                                consultationFee: true,
+                            }
+                        },
+                        paymentRequests: {
+                            orderBy: { createdAt: 'desc' }
+                        },
+                        bills: {
+                            include: { items: true },
+                            orderBy: { createdAt: 'desc' }
+                        }
                     }
-                },
-                doctor: {
-                    select: {
-                        id: true,
-                        employeeCode: true,
-                        firstName: true,
-                        lastName: true,
-                        specialization: true,
-                        qualification: true,
-                        consultationFee: true,
+                });
+                break;
+            } catch (updErr: any) {
+                if (updErr?.code === 'P2002' && doctorChangeInfo && attempt < 3) {
+                    const latestTokenRow = await prisma.oPVisit.findFirst({
+                        where: {
+                            doctorId: doctorChangeInfo.newDoctorId,
+                            visitDate: { gte: doctorChangeInfo.visitDayStart, lt: doctorChangeInfo.visitDayEnd },
+                        },
+                        orderBy: { tokenNumber: 'desc' },
+                        select: { tokenNumber: true },
+                    });
+                    const retryToken = latestTokenRow ? latestTokenRow.tokenNumber + 1 : updateData.tokenNumber + 1;
+                    updateData.tokenNumber = retryToken;
+                    doctorChangeInfo.newTokenNumber = retryToken;
+                    continue;
+                }
+                throw updErr;
+            }
+        }
+
+        // Handle financial adjustment & appointment sync when doctor changed
+        let doctorChangeAdjustment: any = null;
+        if (doctorChangeInfo) {
+            // Keep linked appointment doctor & token in sync
+            await prisma.$executeRawUnsafe(
+                `UPDATE hospital_appointments SET doctorId = ?, tokenNumber = ?, updatedAt = NOW() WHERE opVisitId = ?`,
+                doctorChangeInfo.newDoctorId,
+                doctorChangeInfo.newTokenNumber,
+                params.id
+            ).catch(() => {});
+
+            const allReqs = Array.isArray(currentVisit.paymentRequests) ? currentVisit.paymentRequests : [];
+            const pendingInitialConsult = allReqs.find(
+                (r: any) => (r.status || '').toUpperCase() === 'PENDING' && (r.requestType || '').toUpperCase() === 'CONSULTATION'
+            );
+
+            let createdOrUpdatedReq: any = null;
+            if (pendingInitialConsult && doctorChangeInfo.netPaidConsultAmount === 0) {
+                const regFee = Number(pendingInitialConsult.registrationFee || 0);
+                const updatedAmt = doctorChangeInfo.newFee + regFee;
+                createdOrUpdatedReq = await prisma.cashierPaymentRequest.update({
+                    where: { id: pendingInitialConsult.id },
+                    data: {
+                        doctorName: doctorChangeInfo.newDoctorName,
+                        amount: updatedAmt,
+                        notes: regFee > 0
+                            ? `Consultation Fee (₹${doctorChangeInfo.newFee}) + Registration Fee (₹${regFee})`
+                            : `Consultation Fee (₹${doctorChangeInfo.newFee})`,
                     }
+                });
+            } else {
+                // Cancel any prior pending doctor-change adjustment requests for this visit
+                await prisma.cashierPaymentRequest.updateMany({
+                    where: {
+                        opVisitId: params.id,
+                        requestType: { in: ['DOCTOR_CHANGE_EXTRA', 'DOCTOR_CHANGE_REFUND'] },
+                        status: 'PENDING',
+                    },
+                    data: {
+                        status: 'CANCELLED',
+                        notes: 'Superseded by subsequent doctor change',
+                    }
+                });
+
+                if (Math.abs(doctorChangeInfo.balance) > 0.01) {
+                    const isExtra = doctorChangeInfo.balance > 0;
+                    const absBal = Math.abs(doctorChangeInfo.balance);
+                    const requestNumber = await generatePaymentRequestNumber(prisma);
+                    const patName = currentVisit.patient
+                        ? `${currentVisit.patient.firstName || ''} ${currentVisit.patient.lastName || ''}`.trim()
+                        : 'Patient';
+
+                    const adjMeta = {
+                        kind: 'DOCTOR_CHANGE',
+                        oldDoctorId: doctorChangeInfo.oldDoctorId,
+                        oldDoctorName: doctorChangeInfo.oldDoctorName,
+                        oldFee: doctorChangeInfo.oldFee,
+                        newDoctorId: doctorChangeInfo.newDoctorId,
+                        newDoctorName: doctorChangeInfo.newDoctorName,
+                        newFee: doctorChangeInfo.newFee,
+                        netPaidConsultAmount: doctorChangeInfo.netPaidConsultAmount,
+                        balance: doctorChangeInfo.balance,
+                        oldTokenNumber: doctorChangeInfo.oldTokenNumber,
+                        newTokenNumber: doctorChangeInfo.newTokenNumber,
+                    };
+
+                    createdOrUpdatedReq = await prisma.cashierPaymentRequest.create({
+                        data: {
+                            requestNumber,
+                            requestType: isExtra ? 'DOCTOR_CHANGE_EXTRA' : 'DOCTOR_CHANGE_REFUND',
+                            patientId: currentVisit.patientId,
+                            patientName: patName,
+                            opVisitId: currentVisit.id,
+                            doctorName: doctorChangeInfo.newDoctorName,
+                            amount: absBal,
+                            status: 'PENDING',
+                            requestedBy: authUser?.username || 'SYSTEM',
+                            opVisitData: JSON.stringify(adjMeta),
+                            notes: isExtra
+                                ? `Doctor Change Balance: ${doctorChangeInfo.oldDoctorName} (₹${doctorChangeInfo.oldFee}) → ${doctorChangeInfo.newDoctorName} (₹${doctorChangeInfo.newFee}) | Paid: ₹${doctorChangeInfo.netPaidConsultAmount} | Extra Payable: ₹${absBal}`
+                                : `Doctor Change Refund: ${doctorChangeInfo.oldDoctorName} (₹${doctorChangeInfo.oldFee}) → ${doctorChangeInfo.newDoctorName} (₹${doctorChangeInfo.newFee}) | Paid: ₹${doctorChangeInfo.netPaidConsultAmount} | Refund Due: ₹${absBal}`,
+                        }
+                    });
                 }
             }
-        });
+
+            // Re-fetch paymentRequests so updatedVisit contains the latest list
+            const latestReqs = await prisma.cashierPaymentRequest.findMany({
+                where: { opVisitId: params.id },
+                orderBy: { createdAt: 'desc' },
+            });
+            updatedVisit.paymentRequests = latestReqs;
+
+            doctorChangeAdjustment = {
+                oldDoctorId: doctorChangeInfo.oldDoctorId,
+                oldDoctorName: doctorChangeInfo.oldDoctorName,
+                oldFee: doctorChangeInfo.oldFee,
+                newDoctorId: doctorChangeInfo.newDoctorId,
+                newDoctorName: doctorChangeInfo.newDoctorName,
+                newFee: doctorChangeInfo.newFee,
+                netPaidConsultAmount: doctorChangeInfo.netPaidConsultAmount,
+                balance: doctorChangeInfo.balance,
+                oldTokenNumber: doctorChangeInfo.oldTokenNumber,
+                newTokenNumber: doctorChangeInfo.newTokenNumber,
+                paymentRequest: createdOrUpdatedReq ? {
+                    id: createdOrUpdatedReq.id,
+                    requestNumber: createdOrUpdatedReq.requestNumber,
+                    requestType: createdOrUpdatedReq.requestType,
+                    amount: Number(createdOrUpdatedReq.amount),
+                    status: createdOrUpdatedReq.status,
+                } : null,
+            };
+        }
 
         // Sync medical history, medications, and allergies to patient if provided
         const effPatientId = currentVisit.patientId;
@@ -478,6 +760,9 @@ async function _hms_PATCH(
 
         const respRate = savedNotesObj.respiratoryRate || savedNotesObj.vitals?.respiratoryRate || null;
         serverCache.invalidatePrefix('op:');
+        serverCache.invalidate(`op:visit:${params.id}`);
+        invalidateOpVisitsCache();
+        invalidateOpStatsCache();
 
         return NextResponse.json({
             success: true,
@@ -485,6 +770,7 @@ async function _hms_PATCH(
                 ...updatedVisit,
                 respiratoryRate: respRate,
             },
+            ...(doctorChangeAdjustment ? { doctorChangeAdjustment } : {}),
         });
     } catch (error: any) {
         console.error('Error updating OP visit:', error);

@@ -747,41 +747,131 @@ export default function RH007DoctorProgressNotesView({
     return null;
   }, [dailyRounds, selectedRoundDate, todayDateStr, data.vitals]);
 
-  // Current observation for selected round date (e.g. historical day or today)
+  // Latest Nurse Hourly Vitals & TPR reading (from RH/010)
+  const latestHourlyObs: any = useMemo(() => {
+    const rh10Obs = savedFormsMap?.['RH/010']?.parsedData?.observations;
+    if (!Array.isArray(rh10Obs) || rh10Obs.length === 0) return null;
+
+    const validRows = rh10Obs.filter((o: any) => {
+      const rowDate = normalizeDateToDDMMYYYY(o?.date);
+      if (rowDate !== selectedRoundDate) return false;
+      return Boolean(
+        (o?.bp && String(o.bp).trim()) ||
+        (o?.bloodPressure && String(o.bloodPressure).trim()) ||
+        (o?.pulse && String(o.pulse).trim()) ||
+        (o?.temp && String(o.temp).trim()) ||
+        (o?.temperature && String(o.temperature).trim()) ||
+        (o?.spo2 && String(o.spo2).trim()) ||
+        (o?.spO2 && String(o.spO2).trim()) ||
+        (o?.rr && String(o.rr).trim()) ||
+        (o?.respiratoryRate && String(o.respiratoryRate).trim())
+      );
+    });
+    if (validRows.length === 0) return null;
+
+    const toMinutes = (tStr: string) => {
+      const m = String(tStr || '').trim().match(/^(\d{1,2}):(\d{2})(?:\s*([APap][Mm]))?/);
+      if (!m) return 0;
+      let h = parseInt(m[1], 10);
+      const min = parseInt(m[2], 10);
+      const ampm = m[3]?.toUpperCase();
+      if (ampm === 'PM' && h < 12) h += 12;
+      if (ampm === 'AM' && h === 12) h = 0;
+      return h * 60 + min;
+    };
+
+    const sorted = [...validRows].sort((a: any, b: any) => {
+      const da = parseDateStrToTimestamp(normalizeDateToDDMMYYYY(a.date) || '');
+      const db = parseDateStrToTimestamp(normalizeDateToDDMMYYYY(b.date) || '');
+      if (da !== db) return da - db;
+      return toMinutes(a.time) - toMinutes(b.time);
+    });
+
+    const latest = sorted[sorted.length - 1];
+    const dateStr = normalizeDateToDDMMYYYY(latest.date) || todayDateStr;
+    let hourlyTs = parseDateStrToTimestamp(dateStr);
+    const timeMatch = String(latest.time || '').trim().match(/^(\d{1,2}):(\d{2})/);
+    if (timeMatch) {
+      hourlyTs += (parseInt(timeMatch[1], 10) * 60 + parseInt(timeMatch[2], 10)) * 60 * 1000;
+    }
+    const formUpdatedTs = savedFormsMap?.['RH/010']?.updatedAt ? new Date(savedFormsMap['RH/010'].updatedAt).getTime() : 0;
+    const effectiveTs = Math.max(hourlyTs, formUpdatedTs);
+
+    return {
+      id: `rh010_latest_${dateStr}`,
+      admissionId: admission?.id,
+      observationDate: effectiveTs ? new Date(effectiveTs).toISOString() : new Date().toISOString(),
+      effectiveTs,
+      dateStr,
+      timeStr: String(latest.time || '').trim(),
+      bloodPressure: (latest.bp || latest.bloodPressure || '').toString().trim() || null,
+      pulse: (latest.pulse || '').toString().trim() || null,
+      temperature: (latest.temp || latest.temperature || '').toString().trim() || null,
+      spO2: (latest.spo2 || latest.spO2 || '').toString().trim() || null,
+      respiratoryRate: (latest.rr || latest.respiratoryRate || '').toString().trim() || null,
+      gcs: (latest.gcs || '').toString().trim() || null,
+      painScore: (latest.painScore || '0').toString().trim(),
+      notes: 'Latest Nurse Hourly Vitals (RH/010)',
+      isFromHourlyVitals: true,
+    };
+  }, [savedFormsMap, admission?.id, todayDateStr, selectedRoundDate]);
+
+  // Single Latest Objective Findings observation (auto-populates latest Hourly Vitals & TPR or latest Stay Vitals; doctor edits override)
   const currentObs: any = useMemo(() => {
-    // 1. Live observation if user just saved/updated on this round date
     const live: any = (liveObservations || []).slice().reverse().find((o: any) => {
       const d = o.dateStr || normalizeDateToDDMMYYYY(o.observationDate);
-      return d === selectedRoundDate;
+      const isHourlySync = String(o.notes || '').includes('Hourly Vitals (RH/010)');
+      return !isHourlySync && d === selectedRoundDate && (o.bloodPressure || o.pulse || o.temperature || o.spO2);
     });
-    if (live && (live.bloodPressure || live.pulse || live.temperature || live.spO2)) {
-      return live;
+
+    const roundObs = (activeRoundVitals && (activeRoundVitals.bp || activeRoundVitals.pulse || activeRoundVitals.temp || activeRoundVitals.spO2))
+      ? {
+          id: `round_vitals_${selectedRoundDate}`,
+          admissionId: admission?.id,
+          observationDate: activeRoundVitals.recordedAt || new Date().toISOString(),
+          dateStr: selectedRoundDate,
+          timeStr: '',
+          temperature: activeRoundVitals.temp ? String(activeRoundVitals.temp).trim() : null,
+          bloodPressure: activeRoundVitals.bp ? String(activeRoundVitals.bp).trim() : null,
+          pulse: activeRoundVitals.pulse ? String(activeRoundVitals.pulse).trim() : null,
+          spO2: activeRoundVitals.spO2 ? String(activeRoundVitals.spO2).trim() : null,
+          respiratoryRate: activeRoundVitals.rr ? String(activeRoundVitals.rr).trim() : null,
+          painScore: activeRoundVitals.pain ? String(activeRoundVitals.pain).trim() : '0',
+          editedByDoctor: Boolean(activeRoundVitals.editedByDoctor),
+          notes: 'Doctor Bedside Observation'
+        }
+      : null;
+
+    // 1. Only an explicit doctor bedside edit made AFTER the latest hourly reading should override latestHourlyObs
+    const explicitDoctorLive: any = (liveObservations || []).slice().reverse().find((o: any) => {
+      const d = o.dateStr || normalizeDateToDDMMYYYY(o.observationDate);
+      const notesStr = String(o.notes || '');
+      const isDoctorNote = notesStr.includes('Doctor Bedside') || notesStr.includes('Doctor Round') || notesStr.includes('NABH Round');
+      return isDoctorNote && d === selectedRoundDate && (o.bloodPressure || o.pulse || o.temperature || o.spO2);
+    });
+    const doctorEdit = (roundObs?.editedByDoctor ? roundObs : null) || explicitDoctorLive;
+    if (doctorEdit) {
+      const docTs = doctorEdit.observationDate ? new Date(doctorEdit.observationDate).getTime() : 0;
+      const hourlyTs = latestHourlyObs?.effectiveTs || 0;
+      if (!latestHourlyObs || docTs > hourlyTs) {
+        return doctorEdit;
+      }
     }
 
-    // 2. Active round vitals stored in dailyRounds form data
-    if (activeRoundVitals && (activeRoundVitals.bp || activeRoundVitals.pulse || activeRoundVitals.temp || activeRoundVitals.spO2)) {
-      return {
-        id: `round_vitals_${selectedRoundDate}`,
-        admissionId: admission?.id,
-        observationDate: activeRoundVitals.recordedAt || new Date().toISOString(),
-        dateStr: selectedRoundDate,
-        timeStr: activeRoundVitals.timeStr || 'Recorded',
-        temperature: activeRoundVitals.temp ? String(activeRoundVitals.temp).trim() : null,
-        bloodPressure: activeRoundVitals.bp ? String(activeRoundVitals.bp).trim() : null,
-        pulse: activeRoundVitals.pulse ? String(activeRoundVitals.pulse).trim() : null,
-        spO2: activeRoundVitals.spO2 ? String(activeRoundVitals.spO2).trim() : null,
-        respiratoryRate: activeRoundVitals.rr ? String(activeRoundVitals.rr).trim() : null,
-        painScore: activeRoundVitals.pain ? String(activeRoundVitals.pain).trim() : '0',
-        notes: 'Doctor Bedside Observation'
-      };
+    // 2. Always show latest Nurse Hourly Vitals & TPR (RH/010) in Objective Findings
+    if (latestHourlyObs) {
+      return latestHourlyObs;
     }
 
-    // 3. Clinical context observation for that date
+    // 3. Fallback to any stay observation / saved round vitals / clinical context
+    if (live) return live;
+    if (roundObs) return roundObs;
+
     const obsFromContext = clinicalContext.getObservationForDate(selectedRoundDate);
     if (obsFromContext) return obsFromContext;
 
     return null;
-  }, [liveObservations, selectedRoundDate, activeRoundVitals, clinicalContext, admission?.id]);
+  }, [liveObservations, selectedRoundDate, activeRoundVitals, latestHourlyObs, clinicalContext, admission?.id]);
 
   // Closest available previous observation when viewing today
   const previousObs = useMemo(() => {
@@ -885,12 +975,33 @@ export default function RH007DoctorProgressNotesView({
     }
   }, [currentObs, activeRoundVitals, showQuickVitals]);
 
+  const formatBpAutoSlash = (raw: string, prevRaw: string) => {
+    const cleaned = raw.replace(/[^\d/]/g, '');
+    if (prevRaw.endsWith('/') && cleaned === prevRaw.slice(0, -1)) {
+      return cleaned;
+    }
+    if (cleaned.includes('/')) {
+      const [sys, ...rest] = cleaned.split('/');
+      return `${sys.slice(0, 3)}/${rest.join('').slice(0, 3)}`;
+    }
+    const digits = cleaned.slice(0, 6);
+    if (digits.length <= 3) {
+      if (digits.length === 3 && Number(digits[0]) >= 4) {
+        return `${digits.slice(0, 2)}/${digits.slice(2)}`;
+      }
+      return digits;
+    }
+    const splitIdx = Number(digits[0]) >= 4 ? 2 : 3;
+    return `${digits.slice(0, splitIdx)}/${digits.slice(splitIdx, splitIdx + 3)}`;
+  };
+
   // Two-way sync to form data on every keystroke so nothing is lost if main form Save is clicked
   const handleUpdateQuickFormField = (field: 'bp' | 'pulse' | 'temp' | 'spO2' | 'rr' | 'pain', val: string) => {
     if (!showQuickVitals) {
       setShowQuickVitals(true);
     }
-    const updated = { ...quickForm, [field]: val };
+    const formattedVal = field === 'bp' ? formatBpAutoSlash(val, quickForm.bp || '') : val;
+    const updated = { ...quickForm, [field]: formattedVal };
     setQuickForm(updated);
 
     const vitalsPayload = {
@@ -947,7 +1058,8 @@ export default function RH007DoctorProgressNotesView({
         rr: quickForm.rr || '',
         pain: quickForm.pain || '0',
         timeStr: timeNow,
-        recordedAt: nowIso
+        recordedAt: new Date().toISOString(),
+        editedByDoctor: true,
       };
 
       // 1. Immediately persist to form dailyRounds
@@ -968,9 +1080,9 @@ export default function RH007DoctorProgressNotesView({
       }
 
       // 2. Immediately add or update in liveObservations state (strictly 1 reading per round date)
-      const isEditingExisting = targetObsToEdit?.id && !targetObsToEdit.id.startsWith('round_vitals_') && !targetObsToEdit.id.startsWith('rh006_') && !targetObsToEdit.id.startsWith('admission_');
+      const isEditingExisting = targetObsToEdit?.id && !targetObsToEdit.id.startsWith('round_vitals_') && !targetObsToEdit.id.startsWith('rh006_') && !targetObsToEdit.id.startsWith('rh010_') && !targetObsToEdit.id.startsWith('admission_');
       const obsToSave = {
-        id: isEditingExisting ? targetObsToEdit.id : (currentObs?.id && !currentObs.id.startsWith('round_vitals_') && !currentObs.id.startsWith('rh006_') && !currentObs.id.startsWith('admission_') ? currentObs.id : `obs-${Date.now()}`),
+        id: isEditingExisting ? targetObsToEdit.id : (currentObs?.id && !currentObs.id.startsWith('round_vitals_') && !currentObs.id.startsWith('rh006_') && !currentObs.id.startsWith('rh010_') && !currentObs.id.startsWith('admission_') ? currentObs.id : `obs-${Date.now()}`),
         admissionId: admission.id,
         observationDate: nowIso,
         dateStr: selectedRoundDate,
@@ -1602,38 +1714,9 @@ export default function RH007DoctorProgressNotesView({
                 </label>
               </div>
 
-              {/* ── Chronological Vitals Strip (Cumulative Prior History + Active Round Reading) ── */}
+              {/* ── Latest Nurse Hourly Vitals / Doctor-Editable Round Reading (No Time Display) ── */}
               <div className="mb-2 bg-slate-50 border border-slate-200 rounded divide-y divide-slate-200 text-xs shadow-2xs">
-                {priorObservations.length > 0 ? (
-                  <div className="max-h-36 overflow-y-auto divide-y divide-slate-100 bg-white">
-                    {priorObservations.map((pObs: any, pIdx: number) => (
-                      <div key={pObs.id || pIdx} className="px-3 py-2 space-y-1">
-                        <div className="flex items-center gap-2">
-                          <span className="text-[10px] font-black uppercase tracking-wider text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200">
-                            PREVIOUS ({pObs.dateStr})
-                          </span>
-                          {pObs.timeStr && (
-                            <span className="text-[10px] font-mono text-slate-400">{pObs.timeStr}</span>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-3 sm:gap-4 text-[11px] text-slate-700 font-medium">
-                          <span><strong className="text-slate-400 font-semibold text-[10px]">BP:</strong> <span className="font-bold text-slate-900">{pObs.bloodPressure || 'N/A'}</span></span>
-                          <span><strong className="text-slate-400 font-semibold text-[10px]">Pulse:</strong> <span className="font-bold text-slate-900">{pObs.pulse ? `${pObs.pulse} Bpm` : 'N/A'}</span></span>
-                          <span><strong className="text-slate-400 font-semibold text-[10px]">Temp:</strong> <span className="font-bold text-slate-900">{pObs.temperature ? `${pObs.temperature}°F` : 'N/A'}</span></span>
-                          <span><strong className="text-slate-400 font-semibold text-[10px]">SpO2:</strong> <span className="font-bold text-slate-900">{pObs.spO2 ? `${pObs.spO2}%` : 'N/A'}</span></span>
-                          <span><strong className="text-slate-400 font-semibold text-[10px]">RR:</strong> <span className="font-bold text-slate-900">{pObs.respiratoryRate ? `${pObs.respiratoryRate}/M` : 'N/A'}</span></span>
-                          <span><strong className="text-slate-400 font-semibold text-[10px]">Pain:</strong> <span className="font-bold text-slate-900">{formatPainScore(pObs.painScore)}</span></span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : isViewingToday ? (
-                  <div className="px-3 py-2 bg-white text-[10.5px] text-slate-400 italic">
-                    No prior vitals found (OP Triage / Admission Baseline).
-                  </div>
-                ) : null}
-
-                {/* 4. Active Date Vitals (Single Clean Bedside Reading — editable for both Today & Past Round Dates) */}
+                {/* Active Date Vitals (Latest Nurse Hourly Vitals — editable by Doctor) */}
                 <div className="px-3 py-2 bg-teal-50/40 space-y-2">
                   {currentObs && !showQuickVitals ? (
                     <div className="p-2.5 bg-emerald-50/70 border border-emerald-200 rounded-md space-y-1 shadow-2xs">
@@ -1641,13 +1724,12 @@ export default function RH007DoctorProgressNotesView({
                         <div className="flex items-center gap-2">
                           <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded border border-emerald-300 flex items-center gap-1">
                             <CheckCircle2 size={11} className="text-emerald-700" />
-                            {isViewingToday ? `TODAY (${todayDateStr})` : `ROUND VITALS (${selectedRoundDate})`}
-                          </span>
-                          <span className="text-[11px] font-mono text-emerald-900 font-bold">
-                            {currentObs.timeStr && currentObs.timeStr !== 'Recorded' ? currentObs.timeStr : (activeRoundTime ? format12Hour(activeRoundTime) : 'Recorded')}
+                            {currentObs.isFromHourlyVitals
+                              ? `LATEST HOURLY VITALS (${currentObs.dateStr || todayDateStr}${currentObs.timeStr ? ` · ${currentObs.timeStr}` : ''})`
+                              : (isViewingToday ? `TODAY (${todayDateStr})` : `ROUND VITALS (${selectedRoundDate})`)}
                           </span>
                           <span className="text-[10px] text-emerald-700 font-semibold bg-white px-2 py-0.5 rounded border border-emerald-200">
-                            ✓ Recorded in Stay Vitals
+                            {currentObs.isFromHourlyVitals ? '✓ From Nurse Hourly Vitals' : '✓ Recorded in Stay Vitals'}
                           </span>
                         </div>
                         <div className="flex items-center gap-1.5">
@@ -1678,12 +1760,20 @@ export default function RH007DoctorProgressNotesView({
                         <span><strong className="text-emerald-800 font-bold text-[10px] uppercase">Temp:</strong> <span className="font-extrabold text-slate-900 ml-1">{currentObs.temperature ? `${currentObs.temperature}°F` : 'N/A'}</span></span>
                         <span><strong className="text-emerald-800 font-bold text-[10px] uppercase">SpO2:</strong> <span className="font-extrabold text-slate-900 ml-1">{currentObs.spO2 ? `${currentObs.spO2}%` : 'N/A'}</span></span>
                         <span><strong className="text-emerald-800 font-bold text-[10px] uppercase">RR:</strong> <span className="font-extrabold text-slate-900 ml-1">{currentObs.respiratoryRate ? `${currentObs.respiratoryRate}/M` : 'N/A'}</span></span>
+                        {currentObs.gcs && (
+                          <span><strong className="text-emerald-800 font-bold text-[10px] uppercase">GCS:</strong> <span className="font-extrabold text-slate-900 ml-1">{currentObs.gcs}/15</span></span>
+                        )}
                         <span><strong className="text-emerald-800 font-bold text-[10px] uppercase">Pain:</strong> <span className="font-extrabold text-slate-900 ml-1">{formatPainScore(currentObs.painScore)}</span></span>
                       </div>
                     </div>
-                  ) : !isViewingToday && !showQuickVitals ? (
-                    <div className="flex items-center justify-between gap-2 px-1 py-0.5">
-                      <span className="text-[11px] text-slate-400 italic">No vitals logged for this round date.</span>
+                  ) : !showQuickVitals ? (
+                    <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-md flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] font-black uppercase tracking-wider text-slate-600 bg-slate-200/70 px-2 py-0.5 rounded border border-slate-300">
+                          LATEST HOURLY VITALS ({selectedRoundDate})
+                        </span>
+                        <span className="text-[11px] text-slate-500 italic">No hourly vitals recorded yet for {selectedRoundDate}.</span>
+                      </div>
                       <button
                         type="button"
                         onClick={() => {
@@ -1704,7 +1794,7 @@ export default function RH007DoctorProgressNotesView({
                             {currentObs ? `EDIT VITALS (${selectedRoundDate})` : isViewingToday ? `TODAY (${todayDateStr})` : `ADD VITALS (${selectedRoundDate})`}
                           </span>
                           <span className="text-xs font-bold text-teal-900">
-                            {currentObs ? `Edit Bedside Vitals (${currentObs.timeStr || selectedRoundDate})` : isViewingToday ? `Enter Today's Bedside Vitals (NABH Round)` : `Add Bedside Vitals for ${selectedRoundDate}`}
+                            {currentObs ? `Edit Bedside Vitals (${currentObs.dateStr || selectedRoundDate})` : isViewingToday ? `Enter Today's Bedside Vitals (NABH Round)` : `Add Bedside Vitals for ${selectedRoundDate}`}
                           </span>
                         </div>
                         {(currentObs || !isViewingToday) && (

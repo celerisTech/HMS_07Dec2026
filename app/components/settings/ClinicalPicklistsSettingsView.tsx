@@ -53,50 +53,105 @@ export default function ClinicalPicklistsSettingsView() {
     onConfirm: () => {}
   });
 
-  // Load from storage on mount
-  useEffect(() => {
+  const persistPicklistMaster = async (
+    storageKey: string,
+    settingKey: 'chief_complaint_picklist_master' | 'diagnosis_picklist_master',
+    data: unknown[]
+  ) => {
     try {
-      const savedComplaints = localStorage.getItem('hms_chief_complaint_master');
-      if (savedComplaints) {
-        const parsed = JSON.parse(savedComplaints);
-        if (Array.isArray(parsed) && parsed.length > 0) setComplaintGroups(parsed);
-      }
+      localStorage.setItem(storageKey, JSON.stringify(data));
     } catch {}
+    try {
+      const res = await fetch('/api/admin/hospital-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: settingKey, value: data }),
+      });
+      if (!res.ok) {
+        toast.error('Saved locally, but failed to sync picklist to server');
+      }
+    } catch {
+      toast.error('Saved locally, but failed to sync picklist to server');
+    }
+  };
 
-    try {
-      const savedDiagnoses = localStorage.getItem('hms_diagnosis_master');
-      if (savedDiagnoses) {
-        const parsed = JSON.parse(savedDiagnoses);
-        if (Array.isArray(parsed) && parsed.length > 0) setDiagnosisGroups(parsed);
-      }
-    } catch {}
+  // Load from DB (hospital-settings) with localStorage fallback on mount
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadLocalFallback = () => {
+      try {
+        const savedComplaints = localStorage.getItem('hms_chief_complaint_master');
+        if (savedComplaints) {
+          const parsed = JSON.parse(savedComplaints);
+          if (!cancelled && Array.isArray(parsed) && parsed.length > 0) setComplaintGroups(parsed);
+        }
+      } catch {}
+
+      try {
+        const savedDiagnoses = localStorage.getItem('hms_diagnosis_master');
+        if (savedDiagnoses) {
+          const parsed = JSON.parse(savedDiagnoses);
+          if (!cancelled && Array.isArray(parsed) && parsed.length > 0) setDiagnosisGroups(parsed);
+        }
+      } catch {}
+    };
+
+    const loadFromServer = async () => {
+      loadLocalFallback();
+      try {
+        const res = await fetch('/api/admin/hospital-settings');
+        if (!res.ok) return;
+        const json = await res.json();
+        const data = json?.data;
+        if (!data || cancelled) return;
+
+        if (Array.isArray(data.chief_complaint_picklist_master) && data.chief_complaint_picklist_master.length > 0) {
+          setComplaintGroups(data.chief_complaint_picklist_master);
+          try {
+            localStorage.setItem('hms_chief_complaint_master', JSON.stringify(data.chief_complaint_picklist_master));
+          } catch {}
+        }
+
+        if (Array.isArray(data.diagnosis_picklist_master) && data.diagnosis_picklist_master.length > 0) {
+          setDiagnosisGroups(data.diagnosis_picklist_master);
+          try {
+            localStorage.setItem('hms_diagnosis_master', JSON.stringify(data.diagnosis_picklist_master));
+          } catch {}
+        }
+      } catch {}
+    };
+
+    loadFromServer();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Save Complaints
-  const handleSaveComplaint = (e: React.FormEvent) => {
+  const handleSaveComplaint = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newComplaintText.trim()) return;
+    const trimmedComplaint = newComplaintText.trim();
+    if (!trimmedComplaint) return;
 
     const groupTarget = newComplaintGroupName.trim() || 'General';
-    const updated = [...complaintGroups];
+    const updated = complaintGroups.map(g => ({ ...g, complaints: [...g.complaints] }));
     const existing = updated.find(g => g.group.toLowerCase() === groupTarget.toLowerCase());
 
     if (existing) {
-      if (!existing.complaints.includes(newComplaintText.trim())) {
-        existing.complaints.unshift(newComplaintText.trim());
+      if (!existing.complaints.includes(trimmedComplaint)) {
+        existing.complaints.unshift(trimmedComplaint);
       }
     } else {
       updated.unshift({
         id: `custom_${Date.now()}`,
         group: groupTarget,
-        complaints: [newComplaintText.trim()]
+        complaints: [trimmedComplaint]
       });
     }
 
     setComplaintGroups(updated);
-    try {
-      localStorage.setItem('hms_chief_complaint_master', JSON.stringify(updated));
-    } catch {}
+    await persistPicklistMaster('hms_chief_complaint_master', 'chief_complaint_picklist_master', updated);
 
     setNewComplaintText('');
     setIsAddComplaintModal(false);
@@ -108,7 +163,7 @@ export default function ClinicalPicklistsSettingsView() {
       isOpen: true,
       title: 'Remove Complaint',
       message: `Remove "${complaint}" from ${groupName}?`,
-      onConfirm: () => {
+      onConfirm: async () => {
         const updated = complaintGroups.map(g => {
           if (g.group === groupName) {
             return { ...g, complaints: g.complaints.filter(c => c !== complaint) };
@@ -116,39 +171,36 @@ export default function ClinicalPicklistsSettingsView() {
           return g;
         });
         setComplaintGroups(updated);
-        try {
-          localStorage.setItem('hms_chief_complaint_master', JSON.stringify(updated));
-        } catch {}
+        await persistPicklistMaster('hms_chief_complaint_master', 'chief_complaint_picklist_master', updated);
         toast.success(`Removed "${complaint}"`);
       }
     });
   };
 
   // Save Diagnoses
-  const handleSaveDiagnosis = (e: React.FormEvent) => {
+  const handleSaveDiagnosis = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newDiagnosisText.trim()) return;
+    const trimmedDiagnosis = newDiagnosisText.trim();
+    if (!trimmedDiagnosis) return;
 
     const groupTarget = newDiagnosisGroupName.trim() || 'General';
-    const updated = [...diagnosisGroups];
+    const updated = diagnosisGroups.map(g => ({ ...g, diagnoses: [...g.diagnoses] }));
     const existing = updated.find(g => g.group.toLowerCase() === groupTarget.toLowerCase());
 
     if (existing) {
-      if (!existing.diagnoses.includes(newDiagnosisText.trim())) {
-        existing.diagnoses.unshift(newDiagnosisText.trim());
+      if (!existing.diagnoses.includes(trimmedDiagnosis)) {
+        existing.diagnoses.unshift(trimmedDiagnosis);
       }
     } else {
       updated.unshift({
         id: `custom_${Date.now()}`,
         group: groupTarget,
-        diagnoses: [newDiagnosisText.trim()]
+        diagnoses: [trimmedDiagnosis]
       });
     }
 
     setDiagnosisGroups(updated);
-    try {
-      localStorage.setItem('hms_diagnosis_master', JSON.stringify(updated));
-    } catch {}
+    await persistPicklistMaster('hms_diagnosis_master', 'diagnosis_picklist_master', updated);
 
     setNewDiagnosisText('');
     setIsAddDiagnosisModal(false);
@@ -160,7 +212,7 @@ export default function ClinicalPicklistsSettingsView() {
       isOpen: true,
       title: 'Remove Diagnosis',
       message: `Remove "${diag}" from ${groupName}?`,
-      onConfirm: () => {
+      onConfirm: async () => {
         const updated = diagnosisGroups.map(g => {
           if (g.group === groupName) {
             return { ...g, diagnoses: g.diagnoses.filter(d => d !== diag) };
@@ -168,9 +220,7 @@ export default function ClinicalPicklistsSettingsView() {
           return g;
         });
         setDiagnosisGroups(updated);
-        try {
-          localStorage.setItem('hms_diagnosis_master', JSON.stringify(updated));
-        } catch {}
+        await persistPicklistMaster('hms_diagnosis_master', 'diagnosis_picklist_master', updated);
         toast.success(`Removed "${diag}"`);
       }
     });

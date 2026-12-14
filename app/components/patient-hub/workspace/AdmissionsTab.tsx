@@ -297,7 +297,7 @@ export default function AdmissionsTab({ patientId, summary }: AdmissionsTabProps
                 <div className="bg-white/80 p-2.5 rounded border border-emerald-200">
                   <span className="text-[10px] uppercase font-bold text-slate-500 block">Current Bill Status</span>
                   <span className="font-bold text-slate-900 block">
-                    ₹{adm.billing.totalBilled.toLocaleString()}
+                    ₹{adm.billing.totalBilled.toLocaleString('en-IN')}
                   </span>
                   <span className={`text-[10px] font-bold ${adm.billing.totalDue > 0 ? 'text-amber-800' : 'text-emerald-700'}`}>
                     {adm.billing.totalDue > 0 ? `₹${adm.billing.totalDue} Balance Due` : 'Fully Settled / No Due'}
@@ -411,7 +411,7 @@ export default function AdmissionsTab({ patientId, summary }: AdmissionsTabProps
                     <div>
                       <span className="text-[10px] uppercase font-bold text-slate-500 block">IP Billing Total</span>
                       <span className="font-bold text-slate-900 block">
-                        ₹{adm.billing.totalBilled.toLocaleString()}
+                        ₹{adm.billing.totalBilled.toLocaleString('en-IN')}
                       </span>
                       <span className={`text-[10px] font-bold ${
                         adm.billing.billStatus === 'PAID' ? 'text-emerald-700' : 'text-amber-800'

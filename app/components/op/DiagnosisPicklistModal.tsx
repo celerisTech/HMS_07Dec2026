@@ -3,6 +3,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { X, Search, Check, Settings } from 'lucide-react';
 import { toast } from 'sonner';
+import { ICD10_MASTER_DATA } from '@/lib/data/icd10-catalog';
 
 export interface DiagnosisGroup {
   id: string;
@@ -126,6 +127,59 @@ interface DiagnosisPicklistModalProps {
   currentValue?: string;
 }
 
+const CATEGORY_TO_GROUP_MAP: Record<string, string> = {
+  'Cardiac': 'Cardiac',
+  'Respiratory': 'Respiratory',
+  'Gastrointestinal': 'Gastroenterology',
+  'Endocrine': 'Endocrine / Metabolic',
+  'Neurology': 'Neurology',
+  'Dermatology': 'Dermatology',
+  'Trauma / Surgery': 'Orthopedic / Spine',
+  'Infectious Diseases': 'Infectious Diseases',
+  'Symptoms & Signs': 'Symptoms & Signs',
+};
+
+function mergeMissingIcd10Groups(baseGroups: DiagnosisGroup[]): DiagnosisGroup[] {
+  const cloned: DiagnosisGroup[] = baseGroups.map((g) => ({
+    ...g,
+    diagnoses: [...g.diagnoses],
+  }));
+
+  const allExistingLower = cloned.flatMap((g) => g.diagnoses.map((d) => d.toLowerCase().trim()));
+
+  for (const entry of ICD10_MASTER_DATA) {
+    const codeLow = entry.code.toLowerCase();
+    const descLow = entry.description.toLowerCase();
+    const secNameLow = entry.section.replace(/^[a-z0-9.]+\s*-\s*/i, '').trim().toLowerCase();
+
+    const alreadyExists = allExistingLower.some((ex) =>
+      ex === descLow ||
+      ex === secNameLow ||
+      ex.includes(codeLow) ||
+      descLow.includes(ex) ||
+      (secNameLow && ex.includes(secNameLow))
+    );
+    if (alreadyExists) continue;
+
+    const targetGroupName = CATEGORY_TO_GROUP_MAP[entry.category] || entry.category || 'Other ICD-10';
+    let targetGroup = cloned.find((g) => g.group.toLowerCase() === targetGroupName.toLowerCase());
+    if (!targetGroup) {
+      targetGroup = {
+        id: targetGroupName.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+        group: targetGroupName,
+        diagnoses: [],
+      };
+      cloned.push(targetGroup);
+    }
+
+    const label = `${entry.code} - ${entry.description}`;
+    targetGroup.diagnoses.push(label);
+    allExistingLower.push(label.toLowerCase());
+  }
+
+  return cloned;
+}
+
 export default function DiagnosisPicklistModal({
   isOpen,
   onClose,
@@ -135,27 +189,61 @@ export default function DiagnosisPicklistModal({
   const [filterText, setFilterText] = useState('');
   const [selectedItems, setSelectedItems] = useState<Set<string>>(new Set());
   const [showOnlySelected, setShowOnlySelected] = useState(false);
-  const [groups, setGroups] = useState<DiagnosisGroup[]>(DEFAULT_DIAGNOSIS_GROUPS);
+  const [groups, setGroups] = useState<DiagnosisGroup[]>(() => mergeMissingIcd10Groups(DEFAULT_DIAGNOSIS_GROUPS));
 
   // Master mode toggle
   const [showMasterModal, setShowMasterModal] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
   const [newDiagnosisText, setNewDiagnosisText] = useState('');
 
-  // Load custom master from localStorage if available
+  // Load custom master from DB (hospital-settings) with localStorage fallback, merged with missing ICD-10 entries
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem('hms_diagnosis_master');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          setGroups(parsed);
+    let cancelled = false;
+
+    const loadLocalFallback = () => {
+      try {
+        const saved = localStorage.getItem('hms_diagnosis_master');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            if (!cancelled) setGroups(mergeMissingIcd10Groups(parsed));
+            return;
+          }
         }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
-    }
-  }, []);
+      if (!cancelled) setGroups(mergeMissingIcd10Groups(DEFAULT_DIAGNOSIS_GROUPS));
+    };
+
+    const loadMaster = async () => {
+      try {
+        const res = await fetch('/api/admin/hospital-settings');
+        if (res.ok) {
+          const json = await res.json();
+          const dbMaster = json?.data?.diagnosis_picklist_master;
+          if (Array.isArray(dbMaster) && dbMaster.length > 0) {
+            const merged = mergeMissingIcd10Groups(dbMaster);
+            if (!cancelled) setGroups(merged);
+            try {
+              localStorage.setItem('hms_diagnosis_master', JSON.stringify(dbMaster));
+            } catch {
+              // ignore
+            }
+            return;
+          }
+        }
+      } catch {
+        // ignore and fall back to localStorage
+      }
+      loadLocalFallback();
+    };
+
+    loadMaster();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
 
   // Pre-select matches
   useEffect(() => {
@@ -165,13 +253,18 @@ export default function DiagnosisPicklistModal({
       const preSelected = new Set<string>();
       if (currentValue) {
         const lines = currentValue
+          .replace(/<[^>]+>/g, '\n')
           .split('\n')
           .map((line) => line.replace(/^[•\-\*]\s*/, '').trim())
           .filter(Boolean);
 
         groups.forEach((g) => {
           g.diagnoses.forEach((d) => {
-            if (lines.some((l) => l.toLowerCase() === d.toLowerCase())) {
+            const dLow = d.toLowerCase();
+            if (lines.some((l) => {
+              const lLow = l.toLowerCase();
+              return lLow === dLow || lLow.includes(dLow) || dLow.includes(lLow);
+            })) {
               preSelected.add(d);
             }
           });
@@ -234,23 +327,24 @@ export default function DiagnosisPicklistModal({
     onClose();
   };
 
-  const handleAddMasterDiagnosis = () => {
-    if (!newDiagnosisText.trim()) return;
+  const handleAddMasterDiagnosis = async () => {
+    const trimmedDiag = newDiagnosisText.trim();
+    if (!trimmedDiag) return;
     const groupTarget = newGroupName.trim() || 'General';
-    const updated = [...groups];
+    const updated = groups.map((g) => ({ ...g, diagnoses: [...g.diagnoses] }));
     const existing = updated.find(
       (g) => g.group.toLowerCase() === groupTarget.toLowerCase()
     );
 
     if (existing) {
-      if (!existing.diagnoses.includes(newDiagnosisText.trim())) {
-        existing.diagnoses.push(newDiagnosisText.trim());
+      if (!existing.diagnoses.includes(trimmedDiag)) {
+        existing.diagnoses.push(trimmedDiag);
       }
     } else {
       updated.push({
         id: `custom_${Date.now()}`,
         group: groupTarget,
-        diagnoses: [newDiagnosisText.trim()],
+        diagnoses: [trimmedDiag],
       });
     }
 
@@ -261,13 +355,24 @@ export default function DiagnosisPicklistModal({
       // ignore
     }
 
+    // Persist to backend hospital_settings so all users & devices stay in sync
+    try {
+      await fetch('/api/admin/hospital-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: 'diagnosis_picklist_master', value: updated }),
+      });
+    } catch {
+      // ignore network error; localStorage still updated
+    }
+
     const next = new Set(selectedItems);
-    next.add(newDiagnosisText.trim());
+    next.add(trimmedDiag);
     setSelectedItems(next);
 
     setNewDiagnosisText('');
     setShowMasterModal(false);
-    toast.success(`Added "${newDiagnosisText.trim()}" to ${groupTarget}`);
+    toast.success(`Added "${trimmedDiag}" to ${groupTarget}`);
   };
 
   return (

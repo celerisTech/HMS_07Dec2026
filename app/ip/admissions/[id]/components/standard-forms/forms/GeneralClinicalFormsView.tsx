@@ -734,7 +734,7 @@ export default function GeneralClinicalFormsView({
             hydration: prev.hydration || lastOp.hydration || '',
             pastMedicalHistory: pastMed || prev.pastMedicalHistory || 'None / Nil',
             pastSurgicalHistory: prev.pastSurgicalHistory || clinicalContext.pastSurgeriesDisplay,
-            chiefComplaints: cleanChiefComplaints(prev.chiefComplaints || admission?.chiefComplaint || admission?.notes || ''),
+            chiefComplaints: prev.chiefComplaints || '',
             provisionalDiagnosis: prev.provisionalDiagnosis || admission?.diagnosis || ''
           };
         });
@@ -785,7 +785,7 @@ export default function GeneralClinicalFormsView({
                 <textarea
                   className="w-full p-2.5 bg-slate-50/70 border border-slate-300 rounded-md text-xs font-medium text-slate-900 min-h-[145px] flex-1 resize-none focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition leading-relaxed"
                   placeholder="Presenting complaints, onset, duration, clinical summary..."
-                  value={data.chiefComplaints !== undefined && data.chiefComplaints !== '' ? cleanChiefComplaints(data.chiefComplaints) : cleanChiefComplaints(admission?.chiefComplaint || admission?.patient?.opVisits?.[0]?.complaint || admission?.notes || '')}
+                  value={data.chiefComplaints ?? ''}
                   onChange={e => updateField('chiefComplaints', e.target.value)}
                 />
               </div>
@@ -892,7 +892,27 @@ export default function GeneralClinicalFormsView({
           </div>
 
           {/* ── ON EXAMINATION & VITALS (OP Case Sheet Parity) ── */}
-          <OnExaminationAndVitalsSection data={data} updateField={updateField} />
+          {(() => {
+            const onExamKeys = [
+              'conscious', 'drowsy', 'oriented', 'disoriented',
+              'febrile', 'afebrile', 'pallor', 'icterus',
+              'cyanosis', 'clubbing', 'lymphadenopathy', 'edema'
+            ];
+            const hasAnyInData = onExamKeys.some((k) => data[k] === true) || Boolean(data.hydration);
+            if (hasAnyInData) {
+              return <OnExaminationAndVitalsSection data={data} updateField={updateField} />;
+            }
+            const lastOp = extractLastOpClinicalData(admission);
+            const hasAnyInOp = onExamKeys.some((k) => lastOp[k] === true) || Boolean(lastOp.hydration);
+            const resolvedData = hasAnyInOp
+              ? {
+                  ...data,
+                  ...Object.fromEntries(onExamKeys.map((k) => [k, Boolean(lastOp[k])])),
+                  hydration: data.hydration || lastOp.hydration || '',
+                }
+              : data;
+            return <OnExaminationAndVitalsSection data={resolvedData} updateField={updateField} />;
+          })()}
 
           {/* ── INPATIENT INITIAL BASELINE VITALS (NABH ADMISSION TRIAGE STANDARD) ── */}
           <div className="p-3 bg-white border border-slate-200 rounded-lg shadow-2xs space-y-2">
@@ -1003,7 +1023,18 @@ export default function GeneralClinicalFormsView({
                   type="text"
                   placeholder="e.g. 0"
                   className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-bold text-slate-900 focus:outline-none focus:border-teal-500"
-                  value={data.painScore !== undefined && data.painScore !== null && String(data.painScore).toLowerCase() !== 'null' ? data.painScore : (admission?.vitals?.painScore !== undefined && admission?.vitals?.painScore !== null && String(admission?.vitals?.painScore).toLowerCase() !== 'null' ? admission.vitals.painScore : '0')}
+                  value={(() => {
+                    const rh008Pain = savedFormsMap?.['RH/008']?.parsedData?.painScore ?? savedFormsMap?.['RH/008']?.parsedData?.overallPainScore;
+                    const hasRh008 = rh008Pain !== undefined && rh008Pain !== null && String(rh008Pain).trim() !== '' && String(rh008Pain).toLowerCase() !== 'null';
+                    const rawDataPain = data.painScore;
+                    const hasDataPain = rawDataPain !== undefined && rawDataPain !== null && String(rawDataPain).trim() !== '' && String(rawDataPain).toLowerCase() !== 'null';
+                    if (hasDataPain && !(String(rawDataPain) === '0' && hasRh008 && String(rh008Pain) !== '0')) {
+                      return rawDataPain;
+                    }
+                    if (hasRh008) return String(rh008Pain);
+                    const admPain = admission?.vitals?.painScore;
+                    return admPain !== undefined && admPain !== null && String(admPain).toLowerCase() !== 'null' ? admPain : '0';
+                  })()}
                   onChange={e => updateField('painScore', e.target.value)}
                 />
               </div>
@@ -1314,12 +1345,12 @@ export default function GeneralClinicalFormsView({
                 <button
                   type="button"
                   onClick={onOpenInvestigation}
-                  className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                  className="px-3 py-1 bg-white hover:bg-teal-50 text-teal-800 border border-teal-300 rounded text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-2xs"
                 >
-                  <Activity size={13} />
-                  <span>🔬 Investigation</span>
+                  <Activity size={13} className="text-teal-700" />
+                  <span>Investigation</span>
                   {Array.isArray(data.investigations) && data.investigations.length > 0 && (
-                    <span className="ml-1 px-1.5 py-0.2 bg-white text-indigo-700 rounded-full text-[9.5px] font-black">
+                    <span className="ml-0.5 px-1.5 py-0.2 bg-teal-50 text-teal-800 border border-teal-200 rounded-full text-[9.5px] font-black">
                       {data.investigations.length}
                     </span>
                   )}
@@ -1328,12 +1359,12 @@ export default function GeneralClinicalFormsView({
                 <button
                   type="button"
                   onClick={onOpenPrescription}
-                  className="px-2.5 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                  className="px-3 py-1 bg-teal-700 hover:bg-teal-800 text-white rounded text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-2xs"
                 >
                   <Pill size={13} />
-                  <span>💊 Prescription</span>
+                  <span>Prescription</span>
                   {Array.isArray(data.prescriptions) && data.prescriptions.length > 0 && (
-                    <span className="ml-1 px-1.5 py-0.2 bg-white text-teal-800 rounded-full text-[9.5px] font-black">
+                    <span className="ml-0.5 px-1.5 py-0.2 bg-white text-teal-800 rounded-full text-[9.5px] font-black">
                       {data.prescriptions.length}
                     </span>
                   )}
@@ -1381,21 +1412,13 @@ export default function GeneralClinicalFormsView({
               return (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-stretch">
               {/* Ordered Investigations Box */}
-              <div className="border border-indigo-200 rounded-lg bg-white overflow-hidden shadow-2xs flex flex-col justify-between h-full min-h-[160px]">
+              <div className="border border-slate-200 rounded-lg bg-white overflow-hidden shadow-2xs flex flex-col justify-between h-full min-h-[160px]">
                 <div>
-                  <div className="p-2 px-3 bg-gradient-to-r from-indigo-50/90 to-slate-50 border-b border-indigo-200 flex items-center justify-between">
-                    <span className="text-[11px] font-bold text-indigo-950 flex items-center gap-1.5 uppercase tracking-wide">
-                      <Activity size={13} className="text-indigo-600" />
+                  <div className="p-2 px-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-slate-800 flex items-center gap-1.5 uppercase tracking-wide">
+                      <Activity size={13} className="text-teal-700" />
                       Ordered Investigations ({totalOrderedCount})
                     </span>
-                    <button
-                      type="button"
-                      onClick={onOpenInvestigation}
-                      className="text-[10px] text-indigo-700 hover:text-indigo-900 bg-indigo-100 hover:bg-indigo-200 font-bold px-2 py-0.5 rounded border border-indigo-300 transition cursor-pointer flex items-center gap-1"
-                    >
-                      <Plus size={10} />
-                      <span>+ Order</span>
-                    </button>
                   </div>
 
                   {localInvList.length > 0 ? (
@@ -1533,7 +1556,7 @@ export default function GeneralClinicalFormsView({
                       <button
                         type="button"
                         onClick={onOpenInvestigation}
-                        className="mt-2 text-[10.5px] text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-2 py-0.5 rounded font-bold transition cursor-pointer"
+                        className="mt-2 text-[10.5px] text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 px-2 py-0.5 rounded font-bold transition cursor-pointer"
                       >
                         + Add First Investigation
                       </button>
@@ -1541,8 +1564,8 @@ export default function GeneralClinicalFormsView({
                   )}
                 </div>
 
-                <div className="text-[10px] text-indigo-700 bg-indigo-50/80 px-2.5 py-1.5 rounded-b-lg border-t border-indigo-200 flex items-center gap-1.5">
-                  <Zap size={11} className="text-indigo-600 shrink-0" />
+                <div className="text-[10px] text-slate-600 bg-slate-50 px-2.5 py-1.5 rounded-b-lg border-t border-slate-200 flex items-center gap-1.5">
+                  <Zap size={11} className="text-teal-600 shrink-0" />
                   <span>Mapped to <strong>RH/030 Laboratory & Diagnostics Log</strong></span>
                 </div>
               </div>
@@ -1571,21 +1594,13 @@ export default function GeneralClinicalFormsView({
                 }, 0);
 
                 return (
-              <div className="border border-teal-200 rounded-lg bg-white overflow-hidden shadow-2xs flex flex-col justify-between h-full min-h-[160px]">
+              <div className="border border-slate-200 rounded-lg bg-white overflow-hidden shadow-2xs flex flex-col justify-between h-full min-h-[160px]">
                 <div>
-                  <div className="p-2 px-3 bg-gradient-to-r from-teal-50/90 to-slate-50 border-b border-teal-200 flex items-center justify-between">
-                    <span className="text-[11px] font-bold text-teal-950 flex items-center gap-1.5 uppercase tracking-wide">
-                      <Pill size={13} className="text-teal-600" />
+                  <div className="p-2 px-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-slate-800 flex items-center gap-1.5 uppercase tracking-wide">
+                      <Pill size={13} className="text-teal-700" />
                       Prescribed Inpatient Medications ({totalMedCount})
                     </span>
-                    <button
-                      type="button"
-                      onClick={onOpenPrescription}
-                      className="text-[10px] text-teal-700 hover:text-teal-900 bg-teal-100 hover:bg-teal-200 font-bold px-2 py-0.5 rounded border border-teal-300 transition cursor-pointer flex items-center gap-1"
-                    >
-                      <Plus size={10} />
-                      <span>+ Prescribe</span>
-                    </button>
                   </div>
 
                   {Array.isArray(data.prescriptions) && data.prescriptions.length > 0 ? (
@@ -1719,7 +1734,7 @@ export default function GeneralClinicalFormsView({
                   )}
                 </div>
 
-                <div className="text-[10px] text-teal-800 bg-teal-50/80 px-2.5 py-1.5 rounded-b-lg border-t border-teal-200 flex items-center gap-1.5">
+                <div className="text-[10px] text-slate-600 bg-slate-50 px-2.5 py-1.5 rounded-b-lg border-t border-slate-200 flex items-center gap-1.5">
                   <Zap size={11} className="text-teal-600 shrink-0" />
                   <span>Mapped to <strong>RH/012 Inpatient Drug Chart (MAR)</strong></span>
                 </div>

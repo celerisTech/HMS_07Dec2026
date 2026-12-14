@@ -6,11 +6,13 @@ import { prisma } from '@/lib/prisma';
 import { opBillSchema } from '@/lib/validations/billing';
 import { BillType, PaymentMode } from 'prisma-client-custom';
 import { getNextSequenceValue } from '@/lib/services/sequence.service';
+import { getServerHospitalTimezone } from '@/lib/services/hospital-time.service';
+import { getHospitalTodayYMD } from '@/lib/utils/time';
 
 // Generate unique bill number: OPB-YYYYMMDD-XXXX
 async function generateBillNumber(): Promise<string> {
-  const today = new Date();
-  const dateStr = today.toISOString().split('T')[0].replace(/-/g, '');
+  const hospitalTz = await getServerHospitalTimezone();
+  const dateStr = getHospitalTodayYMD(hospitalTz).replace(/-/g, '');
   const prefix = `OPB-${dateStr}-`;
 
   const sequence = await getNextSequenceValue(`OPB-${dateStr}`, async () => {

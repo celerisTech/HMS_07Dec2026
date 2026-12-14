@@ -5,7 +5,7 @@ import Link from 'next/link';
 import {
   Plus, Trash2, Bed, Building,
   RefreshCw, X, ChevronDown, ChevronUp,
-  CheckCircle, AlertCircle, Tag
+  CheckCircle, AlertCircle, Tag, Pencil
 } from 'lucide-react';
 import { formatCurrency } from '@/lib/utils/format';
 import { toast } from 'sonner';
@@ -698,9 +698,197 @@ function ConfirmDeleteModal({ title, message, onConfirm, onCancel, deleting }: {
 // ─────────────────────────────────────────────────────────────────────────────
 // Ward Card (OP/IP Theme)
 // ─────────────────────────────────────────────────────────────────────────────
-function WardCard({ ward, onDelete, onRefresh }: { ward: Ward; onDelete: () => void; onRefresh: () => void }) {
+// Edit Ward Modal
+// ─────────────────────────────────────────────────────────────────────────────
+function EditWardModal({
+  ward,
+  wardTypes,
+  onClose,
+  onDone,
+}: {
+  ward: Ward;
+  wardTypes: WardTypeItem[];
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const [form, setForm] = useState({
+    wardName: ward.wardName || '',
+    wardType: ward.wardType || 'GENERAL',
+    dailyRoomCharge: String(ward.dailyRoomCharge ?? ''),
+    dailyNursingCharge: String(ward.dailyNursingCharge ?? 0),
+    dailyBioMedicalCharge: String(ward.dailyBioMedicalCharge ?? 0),
+    description: ward.description || '',
+  });
+  const [saving, setSaving] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.wardName.trim() || !form.dailyRoomCharge) {
+      toast.error('Ward name and daily charge are required');
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await fetch(`/api/wards/${ward.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          wardName: form.wardName.trim(),
+          wardType: form.wardType,
+          dailyRoomCharge: parseFloat(form.dailyRoomCharge) || 0,
+          dailyNursingCharge: parseFloat(form.dailyNursingCharge) || 0,
+          dailyBioMedicalCharge: parseFloat(form.dailyBioMedicalCharge) || 0,
+          description: form.description.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data?.error || 'Failed to update ward');
+        return;
+      }
+      toast.success(`Updated ward "${form.wardName.trim()}"`);
+      onDone();
+    } catch {
+      toast.error('Failed to update ward');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+      <div className="bg-white rounded-lg border border-slate-300 shadow-2xl w-full max-w-lg overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 bg-[#f8fafc] flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <div className="p-1.5 rounded bg-teal-50 text-teal-700 border border-teal-200">
+              <Pencil size={14} />
+            </div>
+            <h3 className="text-sm font-black text-slate-900">Edit Ward — {ward.wardName}</h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1 text-slate-400 hover:text-slate-700 rounded hover:bg-slate-200/60 cursor-pointer"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-5 space-y-3.5">
+          <div>
+            <label className="text-xs font-bold text-slate-700 block mb-1">
+              Ward Name <span className="text-rose-600">*</span>
+            </label>
+            <input
+              type="text"
+              value={form.wardName}
+              onChange={(e) => setForm((f) => ({ ...f, wardName: e.target.value }))}
+              className="w-full text-xs px-3 py-2 bg-white border border-slate-300 rounded text-slate-800 focus:outline-none focus:border-teal-600 font-medium"
+              required
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-bold text-slate-700 block mb-1">
+                Ward Type <span className="text-rose-600">*</span>
+              </label>
+              <select
+                value={form.wardType}
+                onChange={(e) => setForm((f) => ({ ...f, wardType: e.target.value }))}
+                className="w-full text-xs px-3 py-2 bg-white border border-slate-300 rounded text-slate-800 focus:outline-none focus:border-teal-600 font-medium cursor-pointer"
+              >
+                {wardTypes.map((wt) => (
+                  <option key={wt.key} value={wt.key}>
+                    {wt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="text-xs font-bold text-slate-700 block mb-1">
+                Daily Room Charge (₹) <span className="text-rose-600">*</span>
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={form.dailyRoomCharge}
+                onChange={(e) => setForm((f) => ({ ...f, dailyRoomCharge: e.target.value }))}
+                className="w-full text-xs px-3 py-2 bg-white border border-slate-300 rounded text-slate-800 focus:outline-none focus:border-teal-600 font-medium font-mono"
+                required
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-bold text-slate-700 block mb-1">
+                Nursing Charge / Day (₹)
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                placeholder="e.g. 700"
+                value={form.dailyNursingCharge}
+                onChange={(e) => setForm((f) => ({ ...f, dailyNursingCharge: e.target.value }))}
+                className="w-full text-xs px-3 py-2 bg-white border border-slate-300 rounded text-slate-800 focus:outline-none focus:border-teal-600 font-medium font-mono"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-slate-700 block mb-1">
+                Bio Medical Charge / Day (₹)
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                placeholder="e.g. 250"
+                value={form.dailyBioMedicalCharge}
+                onChange={(e) => setForm((f) => ({ ...f, dailyBioMedicalCharge: e.target.value }))}
+                className="w-full text-xs px-3 py-2 bg-white border border-slate-300 rounded text-slate-800 focus:outline-none focus:border-teal-600 font-medium font-mono"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="text-xs font-bold text-slate-700 block mb-1">Description (Optional)</label>
+            <textarea
+              rows={2}
+              value={form.description}
+              onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
+              className="w-full text-xs px-3 py-2 bg-white border border-slate-300 rounded text-slate-800 focus:outline-none focus:border-teal-600 font-medium resize-none"
+            />
+          </div>
+
+          <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-200">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3.5 py-1.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-4 py-1.5 text-xs font-bold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-60 rounded cursor-pointer"
+            >
+              {saving ? 'Saving...' : 'Save Changes'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+function WardCard({ ward, wardTypes, onDelete, onRefresh }: { ward: Ward; wardTypes: WardTypeItem[]; onDelete: () => void; onRefresh: () => void }) {
   const [expanded, setExpanded] = useState(false);
   const [showAddRoom, setShowAddRoom] = useState(false);
+  const [showEditWard, setShowEditWard] = useState(false);
 
   const totalBeds = ward.rooms.reduce((s, r) => s + r.beds.length, 0);
   const occupiedBeds = ward.rooms.reduce((s, r) => s + r.beds.filter(b => b.status === 'OCCUPIED').length, 0);
@@ -712,6 +900,9 @@ function WardCard({ ward, onDelete, onRefresh }: { ward: Ward; onDelete: () => v
     <div className="bg-white rounded border border-slate-300 shadow-2xs overflow-hidden">
       {showAddRoom && (
         <AddRoomModal wardId={ward.id} onClose={() => setShowAddRoom(false)} onDone={() => { setShowAddRoom(false); onRefresh(); }} />
+      )}
+      {showEditWard && (
+        <EditWardModal ward={ward} wardTypes={wardTypes} onClose={() => setShowEditWard(false)} onDone={() => { setShowEditWard(false); onRefresh(); }} />
       )}
 
       {/* Ward Header */}
@@ -748,6 +939,13 @@ function WardCard({ ward, onDelete, onRefresh }: { ward: Ward; onDelete: () => v
              </div>
           </div>
           <div className="flex items-center gap-1.5">
+            <button
+               onClick={() => setShowEditWard(true)}
+               className="p-1.5 text-slate-600 hover:text-teal-700 hover:bg-teal-50 border border-slate-300 rounded transition cursor-pointer shadow-2xs"
+               title="Edit Ward"
+            >
+               <Pencil size={15} />
+            </button>
             <button
                onClick={() => { setExpanded(true); setShowAddRoom(true); }}
                className="p-1.5 text-teal-700 hover:bg-teal-50 border border-slate-300 rounded transition cursor-pointer shadow-2xs"
@@ -1058,7 +1256,7 @@ export default function WardBedOccupancyView({ onRefreshStats }: { onRefreshStat
   const fetchWards = async (showSpinner = false) => {
     if (showSpinner) setLoading(true);
     try {
-      const res = await fetch('/api/wards');
+      const res = await fetch('/api/wards?fresh=true');
       const data = await res.json();
       if (Array.isArray(data)) {
         setWards(data);
@@ -1297,7 +1495,7 @@ export default function WardBedOccupancyView({ onRefreshStats }: { onRefreshStat
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 items-start">
           {wards.map(ward => (
-            <WardCard key={ward.id} ward={ward} onDelete={() => setWardToDelete(ward.id)} onRefresh={fetchWards} />
+            <WardCard key={ward.id} ward={ward} wardTypes={wardTypes} onDelete={() => setWardToDelete(ward.id)} onRefresh={() => fetchWards(false)} />
           ))}
         </div>
       )}

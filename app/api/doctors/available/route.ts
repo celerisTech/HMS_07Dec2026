@@ -3,6 +3,8 @@ import { NextRequest, NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 import { prisma } from '@/lib/prisma';
 import { DayOfWeek } from 'prisma-client-custom';
+import { getServerHospitalTimezone } from '@/lib/services/hospital-time.service';
+import { getHospitalDateParts, getHospitalDayRange, getHospitalWeekday } from '@/lib/utils/time';
 
 // Map day names to DayOfWeek enum
 const dayNameToEnum: Record<string, DayOfWeek> = {
@@ -20,17 +22,11 @@ async function _hms_GET(request: NextRequest) {
         const searchParams = request.nextUrl.searchParams;
         const dateParam = searchParams.get('date');
 
-        // Use provided date or default to today
-        let selectedDate: Date;
-        if (dateParam) {
-            const [year, month, day] = dateParam.split('-').map(Number);
-            selectedDate = new Date(year, month - 1, day);
-        } else {
-            selectedDate = new Date();
-        }
-
-        const dayName = selectedDate.toLocaleDateString('en-US', { weekday: 'long' });
-        const dayOfWeek = dayNameToEnum[dayName];
+        const hospitalTz = await getServerHospitalTimezone();
+        const { start: dateStart, end: dateEnd } = getHospitalDayRange(dateParam || new Date(), hospitalTz);
+        const dayOfWeek = getHospitalWeekday(dateStart, hospitalTz) as DayOfWeek;
+        const dateParts = getHospitalDateParts(dateStart, hospitalTz);
+        const formattedSelectedDate = `${dateParts.year}-${String(dateParts.month).padStart(2, '0')}-${String(dateParts.day).padStart(2, '0')}`;
 
         if (!dayOfWeek) {
             return NextResponse.json(
@@ -69,7 +65,7 @@ async function _hms_GET(request: NextRequest) {
             return NextResponse.json({
                 success: true,
                 data: [],
-                date: selectedDate.toISOString().split('T')[0],
+                date: formattedSelectedDate,
                 dayOfWeek: dayOfWeek,
                 message: 'No active doctors found in the system. Please register doctors first.',
             });
@@ -79,10 +75,6 @@ async function _hms_GET(request: NextRequest) {
         const doctorIds = doctorsWithAvail.map(d => d.id);
 
         // Single batch groupBy query across all available doctors (eliminates N+1 count loop)
-        const dateStart = new Date(selectedDate);
-        dateStart.setHours(0, 0, 0, 0);
-        const dateEnd = new Date(selectedDate);
-        dateEnd.setHours(23, 59, 59, 999);
 
         const visitCountMap = new Map<string, number>();
         if (doctorIds.length > 0) {
@@ -135,7 +127,7 @@ async function _hms_GET(request: NextRequest) {
         return NextResponse.json({
             success: true,
             data: availableDoctors,
-            date: selectedDate.toISOString().split('T')[0],
+            date: formattedSelectedDate,
             dayOfWeek: dayOfWeek,
         });
     } catch (error: any) {

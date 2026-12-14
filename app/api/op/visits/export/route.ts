@@ -3,6 +3,8 @@ import { NextRequest, NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 import { prisma } from '@/lib/prisma';
 import { format } from 'date-fns';
+import { getServerHospitalTimezone } from '@/lib/services/hospital-time.service';
+import { getHospitalDayRange } from '@/lib/utils/time';
 
 const BATCH_SIZE = 2000;
 const MAX_XLSX_ROWS = 25000;
@@ -52,16 +54,13 @@ async function _hms_GET(request: NextRequest) {
         const where: any = {};
 
         if (startDate && endDate) {
-            const start = new Date(startDate);
-            start.setHours(0, 0, 0, 0);
-            const end = new Date(endDate);
-            end.setHours(23, 59, 59, 999);
+            const hospitalTz = await getServerHospitalTimezone();
+            const start = getHospitalDayRange(startDate, hospitalTz).start;
+            const end = getHospitalDayRange(endDate, hospitalTz).end;
             where.visitDate = { gte: start, lte: end };
         } else if (date) {
-            const dateObj = new Date(date);
-            dateObj.setHours(0, 0, 0, 0);
-            const nextDay = new Date(dateObj);
-            nextDay.setDate(nextDay.getDate() + 1);
+            const hospitalTz = await getServerHospitalTimezone();
+            const { start: dateObj, nextDay } = getHospitalDayRange(date, hospitalTz);
             where.visitDate = { gte: dateObj, lt: nextDay };
         }
 

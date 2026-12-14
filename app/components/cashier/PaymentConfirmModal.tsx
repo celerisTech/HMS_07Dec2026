@@ -222,12 +222,12 @@ export default function PaymentConfirmModal({
             const diff = Math.round((allocated - amount) * 100) / 100;
 
             if (diff > 0.009) {
-                toast.error(`Amount exceeds total due by ₹${diff.toLocaleString()}. You cannot pay more than the net amount.`);
+                toast.error(`Amount exceeds total due by ₹${diff.toLocaleString('en-IN')}. You cannot pay more than the net amount.`);
                 return;
             }
 
             if (Math.abs(diff) > 0.01) {
-                toast.error(`Allocated total (₹${allocated.toLocaleString()}) does not match Amount Due (₹${amount.toLocaleString()}). Please balance the split amounts.`);
+                toast.error(`Allocated total (₹${allocated.toLocaleString('en-IN')}) does not match Amount Due (₹${amount.toLocaleString('en-IN')}). Please balance the split amounts.`);
                 return;
             }
 
@@ -490,7 +490,7 @@ export default function PaymentConfirmModal({
                                                                 ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                                                                 : 'bg-slate-100 text-slate-600 border-slate-200'
                                                         }`}>
-                                                            Bal: ₹{Number(selectedLedger.current_balance || 0).toLocaleString()}
+                                                            Bal: ₹{Number(selectedLedger.current_balance || 0).toLocaleString('en-IN')}
                                                         </span>
                                                     )}
                                                     <ChevronDown
@@ -535,7 +535,7 @@ export default function PaymentConfirmModal({
                                                                         </div>
                                                                         <div className="flex items-center gap-2 flex-shrink-0 pl-2">
                                                                             <span className="text-xs font-semibold text-slate-600 font-mono">
-                                                                                ₹{Number(l.current_balance || 0).toLocaleString()}
+                                                                                ₹{Number(l.current_balance || 0).toLocaleString('en-IN')}
                                                                             </span>
                                                                             {isSelected && <Check size={14} className="text-emerald-600" />}
                                                                         </div>
@@ -573,7 +573,7 @@ export default function PaymentConfirmModal({
                                                                         </div>
                                                                         <div className="flex items-center gap-2 flex-shrink-0 pl-2">
                                                                             <span className="text-xs font-semibold text-slate-600 font-mono">
-                                                                                ₹{Number(l.current_balance || 0).toLocaleString()}
+                                                                                ₹{Number(l.current_balance || 0).toLocaleString('en-IN')}
                                                                             </span>
                                                                             {isSelected && <Check size={14} className="text-purple-600" />}
                                                                         </div>
@@ -617,8 +617,8 @@ export default function PaymentConfirmModal({
                             <p className="text-center text-xs font-semibold text-rose-600 flex items-center justify-center gap-1.5">
                                 <AlertCircle size={13} />
                                 {isExceeded
-                                    ? `Cannot confirm: Amount exceeds total due by ₹${Math.abs(remainingAmount).toLocaleString()}`
-                                    : `Cannot confirm: ₹${remainingAmount.toLocaleString()} remaining to be allocated`}
+                                    ? `Cannot confirm: Amount exceeds total due by ₹${Math.abs(remainingAmount).toLocaleString('en-IN')}`
+                                    : `Cannot confirm: ₹${remainingAmount.toLocaleString('en-IN')} remaining to be allocated`}
                             </p>
                         )}
                     </div>

@@ -5,6 +5,8 @@ import { prisma } from '@/lib/prisma';
 import { billQuerySchema } from '@/lib/validations/billing';
 import { BillType } from 'prisma-client-custom';
 import { serverCache } from '@/lib/services/server-cache.service';
+import { getServerHospitalTimezone } from '@/lib/services/hospital-time.service';
+import { getHospitalDayRange } from '@/lib/utils/time';
 
 async function _hms_GET(request: NextRequest) {
   try {
@@ -49,18 +51,15 @@ async function _hms_GET(request: NextRequest) {
       where.patientId = validatedQuery.patientId;
     }
 
-    // Date range filter
+    // Date range filter (in Hospital Timezone)
     if (validatedQuery.from || validatedQuery.to) {
+      const hospitalTz = await getServerHospitalTimezone();
       where.billDate = {};
       if (validatedQuery.from) {
-        const fromDate = new Date(validatedQuery.from);
-        fromDate.setHours(0, 0, 0, 0);
-        where.billDate.gte = fromDate;
+        where.billDate.gte = getHospitalDayRange(validatedQuery.from, hospitalTz).start;
       }
       if (validatedQuery.to) {
-        const toDate = new Date(validatedQuery.to);
-        toDate.setHours(23, 59, 59, 999);
-        where.billDate.lte = toDate;
+        where.billDate.lte = getHospitalDayRange(validatedQuery.to, hospitalTz).end;
       }
     }
 

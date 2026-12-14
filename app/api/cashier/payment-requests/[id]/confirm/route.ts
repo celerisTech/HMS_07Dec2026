@@ -6,6 +6,7 @@ import { patientService } from '@/lib/services/patient.service';
 import { opVisitService } from '@/lib/services/op-visit.service';
 import { createBillingReceiptVoucher, createBillingPaymentVoucher, isBillingVoucherPostingEnabled } from '@/lib/services/billing-ledger.service';
 import { invalidateOpVisitsCache, invalidateOpStatsCache } from '@/lib/services/op-visit-cache';
+import { serverCache } from '@/lib/services/server-cache.service';
 
 function generateInvoiceNumber() {
     return 'INV-' + new Date().getTime().toString().slice(-6) + Math.floor(Math.random() * 1000).toString().padStart(3, '0');
@@ -268,6 +269,76 @@ async function _hms_PATCH(request: NextRequest, { params }: { params: { id: stri
                 }
             });
             await recordBillPayments(consBill.id, 'OP', splitsToRecord, session.username);
+        }
+        // 2b. If DOCTOR_CHANGE_EXTRA or DOCTOR_CHANGE_REFUND, settle the fee adjustment & update OP bill
+        else if ((paymentRequest.requestType === 'DOCTOR_CHANGE_EXTRA' || paymentRequest.requestType === 'DOCTOR_CHANGE_REFUND') && paymentRequest.opVisitId) {
+            const isRefund = paymentRequest.requestType === 'DOCTOR_CHANGE_REFUND';
+            const billAmt = isRefund ? -Number(finalAmount) : Number(finalAmount);
+            const itemDesc = isRefund
+                ? `Consultation Fee Refund (Doctor Change) - ${paymentRequest.doctorName || 'Doctor'}`
+                : `Consultation Fee Balance (Doctor Change) - ${paymentRequest.doctorName || 'Doctor'}`;
+
+            let patientDbUuid = paymentRequest.patientId;
+            if (!patientDbUuid) {
+                const vRow = await prisma.oPVisit.findUnique({
+                    where: { id: paymentRequest.opVisitId },
+                    select: { patientId: true }
+                });
+                patientDbUuid = vRow?.patientId || null;
+            }
+
+            if (patientDbUuid) {
+                const adjBill = await prisma.bill.create({
+                    data: {
+                        billNumber: invoiceNumber,
+                        billType: 'OP',
+                        patientId: patientDbUuid,
+                        opVisitId: paymentRequest.opVisitId,
+                        subtotal: billAmt,
+                        cgstAmount: 0,
+                        sgstAmount: 0,
+                        gstAmount: 0,
+                        totalAmount: billAmt,
+                        netAmount: billAmt,
+                        paymentStatus: 'PAID',
+                        paymentMode: validBillPaymentMode,
+                        createdBy: session.id,
+                        items: {
+                            create: [{
+                                description: itemDesc,
+                                quantity: 1,
+                                unitPrice: billAmt,
+                                amount: billAmt,
+                                paymentMode: validBillPaymentMode
+                            }]
+                        }
+                    }
+                });
+                if (!isRefund) {
+                    await recordBillPayments(adjBill.id, 'OP', splitsToRecord, session.username);
+                }
+            }
+
+            createdVisitData = await prisma.oPVisit.findUnique({
+                where: { id: paymentRequest.opVisitId },
+                include: {
+                    patient: {
+                        select: {
+                            id: true, patientId: true, firstName: true, lastName: true,
+                            phone: true, gender: true, dateOfBirth: true
+                        }
+                    },
+                    doctor: {
+                        select: {
+                            id: true, employeeCode: true, firstName: true, lastName: true,
+                            specialization: true, consultationFee: true
+                        }
+                    }
+                }
+            });
+            invalidateOpVisitsCache();
+            invalidateOpStatsCache();
+            serverCache.invalidate(`op:visit:${paymentRequest.opVisitId}`);
         }
         // 3. If DIAGNOSTIC, mark DiagnosticOrder as PAID
         else if (paymentRequest.requestType === 'DIAGNOSTIC' && paymentRequest.opVisitId) {
@@ -773,7 +844,10 @@ async function _hms_PATCH(request: NextRequest, { params }: { params: { id: stri
             }
 
             const detailedNarration = narrationParts.join(' | ');
-            if (paymentRequest.requestType === 'ASSET_MAINTENANCE') {
+            if (paymentRequest.requestType === 'DOCTOR_CHANGE_REFUND') {
+                // Refund paid out to patient — do not record as a receipt voucher
+                voucherResult = null;
+            } else if (paymentRequest.requestType === 'ASSET_MAINTENANCE') {
                 voucherResult = await createBillingPaymentVoucher({
                     assetId: paymentRequest.assetId || '',
                     amount: Number(finalAmount),
@@ -814,6 +888,13 @@ async function _hms_PATCH(request: NextRequest, { params }: { params: { id: stri
             }
         } catch (vErr) {
             console.error('[Cashier Confirm] Error creating billing receipt voucher:', vErr);
+        }
+
+        if (paymentRequest.opVisitId) {
+            invalidateOpVisitsCache();
+            invalidateOpStatsCache();
+            serverCache.invalidate(`op:visit:${paymentRequest.opVisitId}`);
+            serverCache.invalidatePrefix('cashier:');
         }
 
         return NextResponse.json({

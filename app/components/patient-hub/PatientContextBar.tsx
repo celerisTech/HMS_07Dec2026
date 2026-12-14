@@ -24,6 +24,8 @@ interface PatientContextBarProps {
   variant?: 'full' | 'compact';
   showActions?: boolean;
   showWorkspaceButton?: boolean;
+  disablePatientClick?: boolean;
+  showDueAmount?: boolean;
   className?: string;
   onOpenWorkspace?: () => void;
   onOpenQuickView?: () => void;
@@ -34,6 +36,8 @@ export default function PatientContextBar({
   variant = 'full',
   showActions = true,
   showWorkspaceButton = true,
+  disablePatientClick = false,
+  showDueAmount = true,
   className = '',
   onOpenWorkspace,
   onOpenQuickView
@@ -135,11 +139,13 @@ export default function PatientContextBar({
           <div className="flex items-center gap-3 min-w-0 flex-1">
             {/* Initials Avatar */}
             <div
-              onClick={handlePatientNameClick}
-              className={`rounded bg-primary-700 text-white font-bold flex items-center justify-center flex-shrink-0 cursor-pointer hover:bg-primary-800 transition-colors ${
+              onClick={disablePatientClick ? undefined : handlePatientNameClick}
+              className={`rounded bg-primary-700 text-white font-bold flex items-center justify-center flex-shrink-0 transition-colors ${
+                disablePatientClick ? '' : 'cursor-pointer hover:bg-primary-800'
+              } ${
                 isCompact ? 'w-7 h-7 text-[11px]' : 'w-8 h-8 text-xs'
               }`}
-              title="Click to peek patient quick view"
+              title={disablePatientClick ? undefined : 'Click to peek patient quick view'}
             >
               {initials}
             </div>
@@ -148,14 +154,20 @@ export default function PatientContextBar({
             <div className="min-w-0 flex-1">
               {/* Line 1: Name, demographics, ID, phone */}
               <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  onClick={handlePatientNameClick}
-                  className="font-bold text-slate-900 hover:text-primary-700 text-xs sm:text-sm hover:underline flex items-center gap-1 truncate text-left"
-                  title="Click to peek patient quick view"
-                >
-                  <span className="truncate">{patient.name}</span>
-                </button>
+                {disablePatientClick ? (
+                  <span className="font-bold text-slate-900 text-xs sm:text-sm flex items-center gap-1 truncate text-left">
+                    <span className="truncate">{patient.name}</span>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handlePatientNameClick}
+                    className="font-bold text-slate-900 hover:text-primary-700 text-xs sm:text-sm hover:underline flex items-center gap-1 truncate text-left"
+                    title="Click to peek patient quick view"
+                  >
+                    <span className="truncate">{patient.name}</span>
+                  </button>
+                )}
 
                 {ageGenderStr && (
                   <span className="text-slate-500 font-medium hidden sm:inline">
@@ -216,10 +228,10 @@ export default function PatientContextBar({
                 )}
 
                 {/* Outstanding Chip */}
-                {pending && pending.outstandingAmount > 0 && (
+                {showDueAmount && pending && pending.outstandingAmount > 0 && (
                   <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded font-bold bg-amber-50 text-amber-800 border border-amber-300">
                     <CreditCard className="w-3 h-3 text-amber-600" />
-                    <span>₹{pending.outstandingAmount.toLocaleString()} due</span>
+                    <span>₹{pending.outstandingAmount.toLocaleString('en-IN')} due</span>
                   </span>
                 )}
 

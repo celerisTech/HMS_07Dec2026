@@ -169,7 +169,7 @@ export default function BillingTab({ admission, daysAdmitted, onNavigateToDischa
 
   const handleSendToCashier = async () => {
     const breakdown = hasSurgeryPackage && activePackage
-      ? `Surgery Package: ${activePackage.packageName} (Agreed Rate: ₹${packagePrice.toLocaleString()}) · Room Stay: Included · Treatment & OT: Included · Routine Meds & Consumables: Included${extraCharges > 0 ? ` · Extra: +₹${extraCharges.toLocaleString()}` : ''}`
+      ? `Surgery Package: ${activePackage.packageName} (Agreed Rate: ₹${packagePrice.toLocaleString('en-IN')}) · Room Stay: Included · Treatment & OT: Included · Routine Meds & Consumables: Included${extraCharges > 0 ? ` · Extra: +₹${extraCharges.toLocaleString('en-IN')}` : ''}`
       : (calculationData?.breakdown
         ? Object.entries(calculationData.breakdown)
           .map(([, item]: [string, any]) => `${item.description}: ₹${parseFloat(item.amount).toFixed(0)}`)
@@ -177,7 +177,7 @@ export default function BillingTab({ admission, daysAdmitted, onNavigateToDischa
         : '');
 
     setBillSent(true);
-    toast.success(`Bill sent to Cashier for ₹${balanceDue?.toLocaleString()}`);
+    toast.success(`Bill sent to Cashier for ₹${balanceDue?.toLocaleString('en-IN')}`);
 
     fetch(`/api/billing/ip/${admission.id}/send-to-cashier`, {
       method: 'POST',
@@ -205,7 +205,7 @@ export default function BillingTab({ admission, daysAdmitted, onNavigateToDischa
     const amount = parseFloat(advanceAmount);
     setShowAdvanceModal(false);
     setAdvanceAmount('');
-    toast.success(`Advance request for ₹${amount.toLocaleString()} sent to cashier`);
+    toast.success(`Advance request for ₹${amount.toLocaleString('en-IN')} sent to cashier`);
 
     fetch('/api/cashier/payment-requests', {
       method: 'POST',
@@ -347,7 +347,7 @@ export default function BillingTab({ admission, daysAdmitted, onNavigateToDischa
               </h3>
               <p className="text-[11px] text-slate-500 hidden sm:block">
                 {hasSurgeryPackage
-                  ? `Agreed Package: ₹${packagePrice.toLocaleString()} · Includes ${activePackage?.includedDays} Day Stay (${activePackage?.includedRoomType}) + Standard Consumables & Meds`
+                  ? `Agreed Package: ₹${packagePrice.toLocaleString('en-IN')} · Includes ${activePackage?.includedDays} Day Stay (${activePackage?.includedRoomType}) + Standard Consumables & Meds`
                   : 'Patient is billed on standard itemized fee-for-service. Select a surgery package to bill at an agreed rate.'}
               </p>
             </div>
@@ -390,7 +390,7 @@ export default function BillingTab({ admission, daysAdmitted, onNavigateToDischa
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 mt-2 pt-2 border-t border-slate-200 text-xs">
             <div className="bg-slate-50 p-1.5 rounded border border-slate-200">
               <span className="text-[10px] font-bold text-slate-500 uppercase block">Agreed Base Price</span>
-              <span className="font-mono text-xs font-black text-teal-800">₹{packagePrice.toLocaleString()}</span>
+              <span className="font-mono text-xs font-black text-teal-800">₹{packagePrice.toLocaleString('en-IN')}</span>
             </div>
             <div className="bg-slate-50 p-1.5 rounded border border-slate-200">
               <span className="text-[10px] font-bold text-slate-500 uppercase block">Included Stay</span>
@@ -399,19 +399,19 @@ export default function BillingTab({ admission, daysAdmitted, onNavigateToDischa
             <div className="bg-slate-50 p-1.5 rounded border border-slate-200">
               <span className="text-[10px] font-bold text-slate-500 uppercase block">Medicines Limit</span>
               <span className="font-semibold text-slate-800 text-[11px]">
-                {Number(activePackage.includedMedicinesLimit) > 0 ? `₹${Number(activePackage.includedMedicinesLimit).toLocaleString()}` : 'Included'}
+                {Number(activePackage.includedMedicinesLimit) > 0 ? `₹${Number(activePackage.includedMedicinesLimit).toLocaleString('en-IN')}` : 'Included'}
               </span>
             </div>
             <div className="bg-slate-50 p-1.5 rounded border border-slate-200">
               <span className="text-[10px] font-bold text-slate-500 uppercase block">Consumables Limit</span>
               <span className="font-semibold text-slate-800 text-[11px]">
-                {Number(activePackage.includedConsumablesLimit) > 0 ? `₹${Number(activePackage.includedConsumablesLimit).toLocaleString()}` : 'Included'}
+                {Number(activePackage.includedConsumablesLimit) > 0 ? `₹${Number(activePackage.includedConsumablesLimit).toLocaleString('en-IN')}` : 'Included'}
               </span>
             </div>
             <div className="bg-slate-50 p-1.5 rounded border border-slate-200">
               <span className="text-[10px] font-bold text-slate-500 uppercase block">Billing Status</span>
               <span className={`text-[11px] font-bold flex items-center gap-1 ${extraCharges > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
-                {extraCharges > 0 ? `Pkg + ₹${extraCharges.toLocaleString()} Extra` : 'Fixed Package Locked'}
+                {extraCharges > 0 ? `Pkg + ₹${extraCharges.toLocaleString('en-IN')} Extra` : 'Fixed Package Locked'}
               </span>
             </div>
           </div>
@@ -1252,7 +1252,7 @@ export default function BillingTab({ admission, daysAdmitted, onNavigateToDischa
 
                       <div className="text-right shrink-0 flex sm:flex-col items-center sm:items-end justify-between">
                         <span className="font-mono text-sm font-black text-teal-800">
-                          ₹{Number(pkg.packagePrice).toLocaleString()}
+                          ₹{Number(pkg.packagePrice).toLocaleString('en-IN')}
                         </span>
                         <button
                           type="button"
@@ -1303,7 +1303,7 @@ export default function BillingTab({ admission, daysAdmitted, onNavigateToDischa
                   Package Coverage Policy
                 </h3>
                 <p className="text-[10px] text-purple-200">
-                  {activePackage?.packageName} (₹{packagePrice.toLocaleString()})
+                  {activePackage?.packageName} (₹{packagePrice.toLocaleString('en-IN')})
                 </p>
               </div>
               <button
@@ -1321,7 +1321,7 @@ export default function BillingTab({ admission, daysAdmitted, onNavigateToDischa
                   <span className="text-[10px] font-bold text-teal-800 uppercase block">Agreed Procedure Fee</span>
                   <h5 className="font-bold text-teal-950 text-sm">{activePackage?.packageName}</h5>
                 </div>
-                <span className="text-xl font-black text-teal-800 font-mono">₹{packagePrice.toLocaleString()}</span>
+                <span className="text-xl font-black text-teal-800 font-mono">₹{packagePrice.toLocaleString('en-IN')}</span>
               </div>
 
               <div className="space-y-1">

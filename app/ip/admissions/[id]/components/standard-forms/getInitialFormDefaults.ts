@@ -63,14 +63,40 @@ const ON_EXAM_BOOL_KEYS = [
 function parseOpNotesObject(notes: any): any {
   if (!notes) return {};
   try {
-    if (typeof notes === 'string' && notes.trim().startsWith('{')) {
-      return JSON.parse(notes);
+    let cur = notes;
+    if (typeof cur === 'string') {
+      const trimmed = cur.trim();
+      if (trimmed.startsWith('{') || trimmed.startsWith('"')) {
+        cur = JSON.parse(trimmed);
+      }
     }
-    if (typeof notes === 'object') {
-      return notes;
+    if (typeof cur === 'string' && cur.trim().startsWith('{')) {
+      cur = JSON.parse(cur.trim());
+    }
+    if (cur && typeof cur === 'object') {
+      return cur;
     }
   } catch {}
   return {};
+}
+
+function isTruthyExamFlag(val: any): boolean {
+  return val === true || val === 'true' || val === 1 || val === '1';
+}
+
+function getExamFlag(ex: Record<string, any> | null | undefined, key: string): boolean {
+  if (!ex || typeof ex !== 'object') return false;
+  if (key in ex) return isTruthyExamFlag(ex[key]);
+  const lower = key.toLowerCase();
+  const matchedKey = Object.keys(ex).find((k) => k.toLowerCase() === lower);
+  return matchedKey ? isTruthyExamFlag(ex[matchedKey]) : false;
+}
+
+function resolveExamObject(notesData: any): Record<string, any> {
+  if (!notesData || typeof notesData !== 'object') return {};
+  const candidate = notesData.examination || notesData.onExamination || notesData.exam;
+  if (candidate && typeof candidate === 'object') return candidate;
+  return notesData;
 }
 
 export function extractLastOpClinicalData(admission: any): Record<string, any> {
@@ -79,19 +105,18 @@ export function extractLastOpClinicalData(admission: any): Record<string, any> {
   // Prefer the most recent OP visit that actually has saved ON EXAMINATION / clinical notes
   const examVisit = opVisits.find((v) => {
     const n = parseOpNotesObject(v?.notes);
-    const ex = n.examination || {};
-    return ON_EXAM_BOOL_KEYS.some((k) => ex[k] === true) || Boolean(ex.hydration);
+    const ex = resolveExamObject(n);
+    return ON_EXAM_BOOL_KEYS.some((k) => getExamFlag(ex, k)) || Boolean(ex.hydration);
   }) || opVisits[0] || null;
 
   const opVisit = opVisits[0] || examVisit || null;
   const notesData = parseOpNotesObject(opVisit?.notes);
   const examNotesData = examVisit ? parseOpNotesObject(examVisit.notes) : notesData;
 
-  const ex = (examNotesData.examination && (
-    ON_EXAM_BOOL_KEYS.some((k) => examNotesData.examination[k] === true) || examNotesData.examination.hydration
-  ))
-    ? examNotesData.examination
-    : (notesData.examination || {});
+  const examCandidate = resolveExamObject(examNotesData);
+  const ex = (ON_EXAM_BOOL_KEYS.some((k) => getExamFlag(examCandidate, k)) || examCandidate.hydration)
+    ? examCandidate
+    : resolveExamObject(notesData);
   const vt = notesData.vitals || examNotesData.vitals || {};
   const customVt = vt.customVitals || vt || {};
   const sx = notesData.systemicExam || examNotesData.systemicExam || {};
@@ -111,18 +136,18 @@ export function extractLastOpClinicalData(admission: any): Record<string, any> {
 
   return {
     // On Examination
-    conscious: ex.conscious === true,
-    drowsy: ex.drowsy === true,
-    oriented: ex.oriented === true,
-    disoriented: ex.disoriented === true,
-    febrile: ex.febrile === true,
-    afebrile: ex.afebrile === true,
-    pallor: ex.pallor === true,
-    icterus: ex.icterus === true,
-    cyanosis: ex.cyanosis === true,
-    clubbing: ex.clubbing === true,
-    lymphadenopathy: ex.lymphadenopathy === true,
-    edema: ex.edema === true,
+    conscious: getExamFlag(ex, 'conscious'),
+    drowsy: getExamFlag(ex, 'drowsy'),
+    oriented: getExamFlag(ex, 'oriented'),
+    disoriented: getExamFlag(ex, 'disoriented'),
+    febrile: getExamFlag(ex, 'febrile'),
+    afebrile: getExamFlag(ex, 'afebrile'),
+    pallor: getExamFlag(ex, 'pallor'),
+    icterus: getExamFlag(ex, 'icterus'),
+    cyanosis: getExamFlag(ex, 'cyanosis'),
+    clubbing: getExamFlag(ex, 'clubbing'),
+    lymphadenopathy: getExamFlag(ex, 'lymphadenopathy'),
+    edema: getExamFlag(ex, 'edema'),
     hydration: ex.hydration || '',
 
     // Vitals & Modifiers
@@ -183,7 +208,7 @@ export function getInitialFormDefaults(code: string, admission: any): Record<str
 
       return {
         ...lastOp,
-        chiefComplaints: cleanChiefComplaints(admission?.chiefComplaint || admission?.notes || ''),
+        chiefComplaints: '',
         provisionalDiagnosis: admission?.diagnosis || '',
         pastMedicalHistory: clinicalContext.pastMedicalHistoryDisplay || 'None / Nil',
         hasDM: clinicalContext.comorbidities.hasDM,

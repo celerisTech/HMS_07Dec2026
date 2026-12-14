@@ -99,9 +99,9 @@ export default function PatientQuickActions({
     // 2. Quick Bill
     (hasActiveVisit || hasOutstanding) ? {
       key: 'quick_bill',
-      label: hasOutstanding ? `Clear Due (₹${summary.pending.outstandingAmount.toLocaleString()})` : 'Quick Bill',
+      label: hasOutstanding ? `Clear Due (₹${summary.pending.outstandingAmount.toLocaleString('en-IN')})` : 'Quick Bill',
       icon: CreditCard,
-      badge: hasOutstanding ? `₹${summary.pending.outstandingAmount.toLocaleString()}` : undefined,
+      badge: hasOutstanding ? `₹${summary.pending.outstandingAmount.toLocaleString('en-IN')}` : undefined,
       onClick: () => router.push(`/cashier?patientId=${patientCode || patientId}&returnUrl=${returnUrl}`)
     } : null,
 

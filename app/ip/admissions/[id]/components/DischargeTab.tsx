@@ -17,6 +17,7 @@ import { authService } from '@/lib/services/auth.service';
 import IPMedicineAutocomplete from './IPMedicineAutocomplete';
 import ICD10Search from '@/app/components/clinical/ICD10Search';
 import DischargeReportContent from './discharge/DischargeReportContent';
+import { OnExaminationAndVitalsSection } from './standard-forms/OPExamAndSystemicSection';
 
 const STANDARD_DISCHARGE_ADVICE = `Take prescribed medications regularly as directed.
 Maintain adequate rest and hydration.
@@ -73,6 +74,18 @@ function parseLabItemResults(it: any) {
   }];
 }
 
+function cleanHtmlText(val: any): string {
+  if (!val) return '';
+  return String(val)
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(div|p|li)>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 type DischargeStage = 'diagnosis' | 'examination' | 'investigations' | 'course' | 'advice';
 
 const STAGES: { id: DischargeStage; label: string; shortLabel: string; icon: any; stepNumber: number }[] = [
@@ -102,6 +115,9 @@ export default function DischargeTab({ admissionId, admission }: { admissionId: 
     familyHistory: '',
     socialHistory: '',
     systemicExamination: '',
+    examDetails: {} as Record<string, any>,
+    dischargeExamDetails: {} as Record<string, any>,
+    dischargeConditionSummary: '',
     hospitalCourse: '',
 
     // NABH Mandatory Clauses
@@ -138,7 +154,7 @@ export default function DischargeTab({ admissionId, admission }: { admissionId: 
   const [dataLoading, setDataLoading] = useState(true);
 
   // ── UX & Navigation States ─────────────────────────────────────────────────
-  const [viewMode, setViewMode] = useState<'steps' | 'continuous'>('continuous');
+  const [viewMode, setViewMode] = useState<'steps' | 'continuous'>('steps');
   const [activeStage, setActiveStage] = useState<DischargeStage>('diagnosis');
   const [showPreviewModal, setShowPreviewModal] = useState(false);
   const [sidebarTab, setSidebarTab] = useState<'checklist' | 'vitals' | 'diagnostics'>('checklist');
@@ -266,7 +282,15 @@ export default function DischargeTab({ admissionId, admission }: { admissionId: 
             const fd = await formsRes.json();
             if (fd.success && Array.isArray(fd.data)) {
               fd.data.forEach((row: any) => {
-                fetchedFormsMap[row.formCode] = row;
+                let parsed = row.parsedData;
+                if (!parsed && row.formData) {
+                  try {
+                    parsed = typeof row.formData === 'string' ? JSON.parse(row.formData) : row.formData;
+                  } catch {
+                    parsed = {};
+                  }
+                }
+                fetchedFormsMap[row.formCode] = { ...row, parsedData: parsed || {} };
               });
               setSavedForms(fetchedFormsMap);
             }
@@ -366,9 +390,192 @@ export default function DischargeTab({ admissionId, admission }: { admissionId: 
         }).join('\n');
 
         const procItems = fetchedProc.map((p: any) => `${p.procedureName}${p.performedBy ? ` (by ${p.performedBy})` : ''}`).join('\n');
-        const autoCourse = notesList.length > 0 ? notesList.map((n: any) => `Day ${n.dayNumber} (${formatDocxDate(n.roundDate)}): ${n.notes}${n.plan ? ` [Plan: ${n.plan}]` : ''}`).join('\n\n') : '';
+
+        // Build clean day-wise Hospital Course & Progress from RH/007 Daily Doctor Progress + DB doctorNotes + Procedures + Surgeries
+        const buildDayWiseCourse = () => {
+          const dayEntries: { dayNum: number; dateLabel: string; parts: string[] }[] = [];
+          const admStartMs = admission?.admissionDate ? new Date(admission.admissionDate).setHours(0, 0, 0, 0) : 0;
+
+          const parseDdMmYyyy = (dStr: string) => {
+            const p = String(dStr || '').replace(/\//g, '-').split('-').map(Number);
+            if (p.length === 3 && p[2] > 2000) return new Date(p[2], p[1] - 1, p[0]);
+            const d = new Date(dStr);
+            return isNaN(d.getTime()) ? null : d;
+          };
+
+          // 1. From RH/007 dailyRounds
+          const r7RoundsObj = fetchedFormsMap?.['RH/007']?.parsedData?.dailyRounds || {};
+          Object.entries(r7RoundsObj).forEach(([rDate, rData]: [string, any]) => {
+            if (!rData) return;
+            const dt = parseDdMmYyyy(rData.dateStr || rDate);
+            const dayNum = Number(rData.dayNumber) || (dt && admStartMs ? Math.max(1, Math.round((dt.getTime() - admStartMs) / 86400000) + 1) : dayEntries.length + 1);
+            const dateLabel = dt ? formatDocxDate(dt) : rDate;
+            const parts: string[] = [];
+            if (rData.subjectiveComplaints) parts.push(cleanHtmlText(rData.subjectiveComplaints));
+            if (rData.objectiveFindings) parts.push(cleanHtmlText(rData.objectiveFindings));
+            if (rData.assessment) parts.push(`Assessment: ${cleanHtmlText(rData.assessment)}`);
+            if (rData.treatmentPlan || rData.orders) parts.push(`Plan: ${cleanHtmlText(rData.treatmentPlan || rData.orders)}`);
+            const v = rData.vitals;
+            if (v && (v.bp || v.pulse || v.temp || v.spO2)) {
+              const vp = [
+                v.bp ? `BP ${v.bp}` : '',
+                v.pulse ? `HR ${v.pulse}` : '',
+                v.temp ? `Temp ${v.temp}°F` : '',
+                v.spO2 ? `SpO2 ${v.spO2}%` : ''
+              ].filter(Boolean).join(', ');
+              if (vp) parts.push(`Vitals: ${vp}`);
+            }
+            if (parts.length > 0) {
+              dayEntries.push({ dayNum, dateLabel, parts });
+            }
+          });
+
+          // 2. Merge DB doctorNotes if not already covered by RH/007 rounds
+          if (dayEntries.length === 0 && notesList.length > 0) {
+            notesList.forEach((n: any) => {
+              const parts: string[] = [];
+              if (n.notes) parts.push(cleanHtmlText(n.notes));
+              if (n.plan) parts.push(`Plan: ${cleanHtmlText(n.plan)}`);
+              if (parts.length > 0) {
+                dayEntries.push({ dayNum: Number(n.dayNumber || 1), dateLabel: formatDocxDate(n.roundDate), parts });
+              }
+            });
+          }
+
+          if (dayEntries.length === 0) return '';
+          dayEntries.sort((a, b) => a.dayNum - b.dayNum);
+          return dayEntries
+            .map(e => `Day ${e.dayNum} (${e.dateLabel}): ${e.parts.join('. ').replace(/\.\./g, '.')}`)
+            .join('\n\n');
+        };
+
+        const autoCourse = buildDayWiseCourse();
         const vitalNotesList = fetchedVitals.map((v: any) => v.notes?.trim()).filter(Boolean);
-        const autoSystemicExam = vitalNotesList.length > 0 ? Array.from(new Set(vitalNotesList)).join('\n') : '';
+        const rawVitalNotes = vitalNotesList.length > 0 ? Array.from(new Set(vitalNotesList)).join('\n') : '';
+
+        // Build full Examination On Admission & Systemic Examination from IP Initial Medical Exam (RH/006)
+        const rh006Data = fetchedFormsMap?.['RH/006']?.parsedData || {};
+        const buildRh006Exam = (d6: Record<string, any>, vitalsArr: any[]) => {
+          const lines: string[] = [];
+
+          // 1. ON EXAMINATION checkboxes + Hydration
+          const examChecks: [string, string][] = [
+            ['conscious', 'Conscious'], ['drowsy', 'Drowsy'],
+            ['oriented', 'Oriented'], ['disoriented', 'Disoriented'],
+            ['febrile', 'Febrile'], ['afebrile', 'Afebrile'],
+            ['pallor', 'Pallor'], ['icterus', 'Icterus'], ['cyanosis', 'Cyanosis'],
+            ['clubbing', 'Clubbing'], ['lymphadenopathy', 'Lymphadenopathy'], ['edema', 'Edema'],
+          ];
+          const checkedLabels = examChecks.filter(([k]) => Boolean(d6[k])).map(([, lbl]) => lbl);
+          if (d6.hydration) checkedLabels.push(`Hydration: ${d6.hydration}`);
+          if (checkedLabels.length > 0) {
+            lines.push(`ON EXAMINATION: ${checkedLabels.join(', ')}`);
+          }
+
+          // 2. Initial Admission Baseline Vitals (RH/006 -> earliest vitals fallback)
+          const firstObs = vitalsArr.length > 0 ? vitalsArr[vitalsArr.length - 1] : null;
+          const bp = d6.bloodPressure || d6.bp || firstObs?.bloodPressure || '';
+          const pulse = d6.pulse || d6.pulseRate || firstObs?.pulse || '';
+          const temp = d6.temperature || d6.temp || firstObs?.temperature || '';
+          const spo2 = d6.spO2 || d6.saturation || firstObs?.spO2 || '';
+          const rr = d6.respiratoryRate || d6.rr || firstObs?.respiratoryRate || '';
+          const pain = d6.painScore !== undefined && d6.painScore !== '' ? d6.painScore : (firstObs?.painScore ?? '');
+          const vitalParts: string[] = [];
+          if (bp) vitalParts.push(`BP: ${bp} mmHg`);
+          if (pulse) vitalParts.push(`Pulse: ${pulse}/min`);
+          if (temp) vitalParts.push(`Temp: ${temp}°F`);
+          if (spo2) vitalParts.push(`SpO2: ${spo2}%`);
+          if (rr) vitalParts.push(`RR: ${rr}/min`);
+          if (pain !== '' && pain !== null && pain !== undefined) vitalParts.push(`Pain: ${pain}/10`);
+          if (vitalParts.length > 0) {
+            lines.push(`ADMISSION VITALS: ${vitalParts.join(' | ')}`);
+          }
+
+          // 3. Systemic Examination (CVS, RS, P/A, CNS, Pupils, Notes)
+          if (d6.cvs) lines.push(`CVS: ${d6.cvs}`);
+          if (d6.rs) lines.push(`RS: ${d6.rs}`);
+          if (d6.pa || d6.abdomen) lines.push(`P/A: ${d6.pa || d6.abdomen}`);
+
+          const gcsE = Number(d6.gcsE || 0);
+          const gcsV = Number(d6.gcsV || 0);
+          const gcsM = Number(d6.gcsM || 0);
+          const gcsSum = (d6.gcsE || d6.gcsV || d6.gcsM) ? (gcsE + gcsV + gcsM) : 0;
+          const gcsStr = gcsSum > 0 ? `${gcsSum}/15` : '';
+          const cnsParts: string[] = [];
+          if (gcsSum > 0) cnsParts.push(`GCS E${gcsE} V${gcsV} M${gcsM} = ${gcsSum}/15`);
+          if (d6.movingAll4Limbs) cnsParts.push('Moving All 4 Limbs');
+          const pupilParts: string[] = [];
+          if (d6.pupilsR) pupilParts.push(`R ${d6.pupilsR}mm${d6.pupilsRRtl ? ' RTL' : ''}`);
+          if (d6.pupilsL) pupilParts.push(`L ${d6.pupilsL}mm${d6.pupilsLRtl ? ' RTL' : ''}`);
+          if (pupilParts.length > 0) cnsParts.push(`Pupils: ${pupilParts.join(' / ')}`);
+          if (cnsParts.length > 0) lines.push(`CNS: ${cnsParts.join(', ')}`);
+
+          const extraSysNotes = d6.systemicNotes || d6.cnsNotes || '';
+          if (extraSysNotes && String(extraSysNotes).trim()) {
+            lines.push(`Notes: ${String(extraSysNotes).trim()}`);
+          }
+
+          return {
+            text: lines.join('\n'),
+            gcsStr,
+            spo2Str: spo2 ? `${String(spo2).replace(/%$/, '')}%` : ''
+          };
+        };
+
+        const firstObs = fetchedVitals.length > 0 ? fetchedVitals[fetchedVitals.length - 1] : null;
+        const mergedExamDetails: Record<string, any> = {
+          ...rh006Data,
+          bloodPressure: rh006Data.bloodPressure || rh006Data.bp || firstObs?.bloodPressure || '',
+          pulse: rh006Data.pulse || rh006Data.pulseRate || firstObs?.pulse || '',
+          temperature: rh006Data.temperature || rh006Data.temp || firstObs?.temperature || '',
+          spO2: rh006Data.spO2 || rh006Data.saturation || firstObs?.spO2 || '',
+          respiratoryRate: rh006Data.respiratoryRate || rh006Data.rr || firstObs?.respiratoryRate || '',
+          painScore: rh006Data.painScore !== undefined && rh006Data.painScore !== '' ? rh006Data.painScore : (firstObs?.painScore ?? ''),
+        };
+
+        const rh006Exam = buildRh006Exam(rh006Data, fetchedVitals);
+
+        // Build latest Pre-Discharge Examination, Vitals & Systemic Exam (from RH/010 latest + fetchedVitals[0] + RH/007 + RH/006 fallback)
+        const rh010ObsList = Array.isArray(fetchedFormsMap?.['RH/010']?.parsedData?.observations)
+          ? fetchedFormsMap['RH/010'].parsedData.observations.filter((o: any) =>
+              Boolean(o?.bp || o?.bloodPressure || o?.pulse || o?.temp || o?.temperature || o?.spo2 || o?.spO2 || o?.rr || o?.respiratoryRate)
+            )
+          : [];
+        const latestRh010 = rh010ObsList.length > 0 ? rh010ObsList[rh010ObsList.length - 1] : null;
+        const latestDbObs = fetchedVitals.length > 0 ? fetchedVitals[0] : null;
+
+        const rh007Data = fetchedFormsMap?.['RH/007']?.parsedData || {};
+        const rh007RoundsObj = rh007Data.dailyRounds || {};
+        const rh007RoundKeys = Object.keys(rh007RoundsObj);
+        const latestRh007Round = rh007RoundKeys.length > 0 ? rh007RoundsObj[rh007RoundKeys[rh007RoundKeys.length - 1]] : {};
+        const latestR7Vitals = latestRh007Round?.vitals || rh007Data.vitals || {};
+
+        const mergedDischargeExamDetails: Record<string, any> = {
+          ...mergedExamDetails,
+          ...(latestRh007Round || {}),
+          bloodPressure: latestRh010?.bp || latestRh010?.bloodPressure || latestDbObs?.bloodPressure || latestR7Vitals?.bp || mergedExamDetails.bloodPressure || '',
+          pulse: latestRh010?.pulse || latestDbObs?.pulse || latestR7Vitals?.pulse || mergedExamDetails.pulse || '',
+          temperature: latestRh010?.temp || latestRh010?.temperature || latestDbObs?.temperature || latestR7Vitals?.temp || mergedExamDetails.temperature || '',
+          spO2: latestRh010?.spo2 || latestRh010?.spO2 || latestDbObs?.spO2 || latestR7Vitals?.spO2 || mergedExamDetails.spO2 || '',
+          respiratoryRate: latestRh010?.rr || latestRh010?.respiratoryRate || latestDbObs?.respiratoryRate || latestR7Vitals?.rr || mergedExamDetails.respiratoryRate || '',
+          painScore: latestR7Vitals?.pain ?? latestDbObs?.painScore ?? mergedExamDetails.painScore ?? '',
+        };
+        const dischargeExam = buildRh006Exam(mergedDischargeExamDetails, fetchedVitals);
+        const autoSystemicExam = rh006Exam.text || rawVitalNotes;
+        const isGenericPlaceholderExam = (val: string) => {
+          if (!val || !val.trim()) return true;
+          const nonGenericLines = val
+            .split('\n')
+            .map(l => l.trim())
+            .filter(Boolean)
+            .filter(l =>
+              !/^Bedside Observation\s*\(/i.test(l) &&
+              !/^Baseline Admission Vitals/i.test(l) &&
+              !/^Initial Medical Assessment Baseline/i.test(l) &&
+              !/^ADMISSION VITALS:/i.test(l)
+            );
+          return nonGenericLines.length === 0;
+        };
 
         // Extract comprehensive patient medical, surgical, and family history from DB checkboxes and clinical forms
         const pMedHistList: any[] = Array.isArray(admission?.patient?.medicalHistory)
@@ -458,7 +665,7 @@ export default function DischargeTab({ admissionId, admission }: { admissionId: 
             seenStayMedNames.add(key);
             allStayMeds.push({
               medicineName: name,
-              dosage: p.dosage || '1 tab',
+              dosage: p.dosage || p.dose || '1 tab',
               route: p.route || 'Oral',
               frequency: p.frequency || '1-0-1',
               duration: p.duration || '5 days',
@@ -468,15 +675,73 @@ export default function DischargeTab({ admissionId, admission }: { admissionId: 
           }
         });
 
-        // Auto-extract take-home discharge medications from hospital stay
-        const oralMedsList = allStayMeds.filter((m: any) => (m.route || 'Oral').toLowerCase() === 'oral');
-        const sourceMedsList = oralMedsList.length > 0 ? oralMedsList : allStayMeds;
-        const autoDischargeMeds = sourceMedsList.map((m: any) => ({
+        // Also gather all Scheduled Meds, SOS/STAT, and IV Fluids from Drug Chart (RH/012)
+        const rh012Data = fetchedFormsMap?.['RH/012']?.parsedData || {};
+        const rh012Scheduled: any[] = Array.isArray(rh012Data.medications) ? rh012Data.medications : [];
+        const rh012Sos: any[] = Array.isArray(rh012Data.sosMedications) ? rh012Data.sosMedications : [];
+        const rh012Fluids: any[] = Array.isArray(rh012Data.ivFluids) ? rh012Data.ivFluids : [];
+
+        rh012Scheduled.forEach((m: any) => {
+          const name = (m.name || m.medicineName || '').trim();
+          const key = name.toLowerCase();
+          if (name && !seenStayMedNames.has(key)) {
+            seenStayMedNames.add(key);
+            allStayMeds.push({
+              medicineName: name,
+              dosage: m.dose || m.dosage || '-',
+              route: m.route || 'Oral',
+              frequency: m.frequency || '-',
+              duration: m.duration || '1 day',
+              status: m.status,
+              prescribedBy: m.prescribedBy || ''
+            });
+          }
+        });
+
+        rh012Sos.forEach((s: any) => {
+          const name = (s.name || s.medicineName || '').trim();
+          const key = name.toLowerCase();
+          if (name && !seenStayMedNames.has(key)) {
+            seenStayMedNames.add(key);
+            allStayMeds.push({
+              medicineName: name,
+              dosage: s.dose || '-',
+              route: s.route || 'IV',
+              frequency: s.timeToBeGiven || 'SOS / STAT',
+              duration: 'STAT / SOS',
+              prescribedBy: s.prescriberName || ''
+            });
+          }
+        });
+
+        rh012Fluids.forEach((iv: any) => {
+          const name = (iv.name || iv.component || '').trim();
+          const key = name.toLowerCase();
+          if (name && !seenStayMedNames.has(key)) {
+            seenStayMedNames.add(key);
+            allStayMeds.push({
+              medicineName: name,
+              dosage: iv.totalVolume || '-',
+              route: 'IV',
+              frequency: iv.rateMlHr || 'IV_FLUID',
+              duration: iv.status === 'STOPPED' ? 'Stopped' : 'IV Fluid',
+              status: iv.status,
+              prescribedBy: iv.prescriberName || ''
+            });
+          }
+        });
+
+        setMeds(allStayMeds);
+
+        // Auto-extract take-home discharge medications from ALL Drug Chart & stay medications (doctor can review, remove, or add)
+        const autoDischargeMeds = allStayMeds.map((m: any) => ({
           drugName: m.medicineName || m.medicine?.name || '',
           dose: m.dosage || '-',
           route: m.route || 'Oral',
           frequency: m.frequency || '-',
-          duration: m.duration ? (m.duration.toString().includes('day') ? `${m.duration}` : `${m.duration} days`) : 'Continued'
+          duration: m.duration
+            ? (/day|fluid|sos|stat|stopped/i.test(String(m.duration)) ? String(m.duration) : `${m.duration} days`)
+            : 'Continued'
         }));
 
         // Auto-extract diagnostic lab orders from all gathered investigations
@@ -495,16 +760,20 @@ export default function DischargeTab({ admissionId, admission }: { admissionId: 
             setSummary(s => ({
               ...s,
               ...d,
-              admittingDiagnosis: d.admittingDiagnosis || admission?.diagnosis || '',
-              diagnosis: d.diagnosis || admission?.diagnosis || '',
+              admittingDiagnosis: cleanHtmlText(d.admittingDiagnosis || admission?.diagnosis || ''),
+              diagnosis: cleanHtmlText(d.diagnosis || admission?.diagnosis || ''),
               presentingComplaints: d.presentingComplaints || admission?.chiefComplaint || '',
               pastMedicalHistory: (d.pastMedicalHistory && d.pastMedicalHistory !== 'Nil') ? d.pastMedicalHistory : (autoPastMedical || 'Nil'),
               surgicalHistory: (d.surgicalHistory && d.surgicalHistory !== 'Nil') ? d.surgicalHistory : (autoSurgical || 'Nil'),
               drugAllergies: d.drugAllergies || (admission?.patient?.allergies?.length ? admission.patient.allergies.map((a: any) => `${a.allergenName}${a.reaction ? ` (${a.reaction})` : ''}`).join(', ') : 'No known drug allergies (NKDA)'),
               familyHistory: (d.familyHistory && d.familyHistory !== 'Nil') ? d.familyHistory : (autoFamily || 'Nil'),
               socialHistory: d.socialHistory || '',
-              admissionGCS: d.admissionGCS || '15/15',
-              systemicExamination: d.systemicExamination || autoSystemicExam || '',
+              admissionGCS: d.admissionGCS || rh006Exam.gcsStr || '15/15',
+              admissionSpO2: d.admissionSpO2 || rh006Exam.spo2Str || '',
+              examDetails: { ...mergedExamDetails, ...(d.examDetails || {}) },
+              systemicExamination: (!isGenericPlaceholderExam(d.systemicExamination || '') ? d.systemicExamination : '') || autoSystemicExam || '',
+              dischargeExamDetails: { ...mergedDischargeExamDetails, ...(d.dischargeExamDetails || {}) },
+              dischargeConditionSummary: d.dischargeConditionSummary || dischargeExam.text || '',
               treatmentGiven: d.treatmentGiven || procItems,
               hospitalCourse: d.hospitalCourse || autoCourse,
               laboratoryResults: savedLabResults.length > 0 ? savedLabResults : (diagLabOrders.length > 0 ? diagLabOrders : []),
@@ -526,16 +795,20 @@ export default function DischargeTab({ admissionId, admission }: { admissionId: 
             // First time pre-fill from admission and patient records
             setSummary(s => ({
               ...s,
-              admittingDiagnosis: admission?.diagnosis || '',
-              diagnosis: admission?.diagnosis || '',
+              admittingDiagnosis: cleanHtmlText(admission?.diagnosis || ''),
+              diagnosis: cleanHtmlText(admission?.diagnosis || ''),
               presentingComplaints: admission?.chiefComplaint || '',
               pastMedicalHistory: autoPastMedical || 'Nil',
               surgicalHistory: autoSurgical || 'Nil',
               drugAllergies: admission?.patient?.allergies?.length ? admission.patient.allergies.map((a: any) => `${a.allergenName}${a.reaction ? ` (${a.reaction})` : ''}`).join(', ') : 'No known drug allergies (NKDA)',
               familyHistory: autoFamily || 'Nil',
               socialHistory: '',
-              admissionGCS: '15/15',
+              admissionGCS: rh006Exam.gcsStr || '15/15',
+              admissionSpO2: rh006Exam.spo2Str || '',
+              examDetails: mergedExamDetails,
               systemicExamination: autoSystemicExam || '',
+              dischargeExamDetails: mergedDischargeExamDetails,
+              dischargeConditionSummary: dischargeExam.text || '',
               treatmentGiven: procItems,
               hospitalCourse: autoCourse,
               laboratoryResults: diagLabOrders.length > 0 ? diagLabOrders : [],
@@ -1207,19 +1480,42 @@ export default function DischargeTab({ admissionId, admission }: { admissionId: 
      
 
         {/* ── CLEAN STICKY ACTION BAR ─────────────────────── */}
-        <div className="sticky top-0 z-20 bg-white text-slate-800 border border-slate-300 rounded shadow-sm px-3 py-2 flex items-center justify-between flex-wrap gap-2">
-          <div className="flex items-center gap-2.5">
-            <span className="text-sm font-black text-slate-900 uppercase tracking-tight">Discharge Summary</span>
-            <span className="text-[11px] font-bold text-teal-800 bg-teal-50 border border-teal-200 px-2 py-0.5 rounded">
-              {completionStats.doneCount}/{completionStats.total} Sections Ready
+        <div className="sticky top-0 z-20 bg-white/95 backdrop-blur-xs text-slate-800 border border-slate-200 rounded-xl shadow-xs px-4 py-2.5 flex items-center justify-between flex-wrap gap-2">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <span className="text-sm font-black text-slate-900 tracking-tight">Discharge Summary</span>
+            <span className="text-[11px] font-bold text-teal-800 bg-teal-50 border border-teal-200 px-2.5 py-0.5 rounded-full">
+              {completionStats.doneCount}/{completionStats.total} Ready
             </span>
+            <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${
+              ipBillRequest?.status === 'PAID'
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                : 'bg-amber-50 text-amber-800 border-amber-200'
+            }`}>
+              Bill: {ipBillRequest?.status === 'PAID' ? 'PAID' : 'PENDING'} {billing?.subtotal ? `· ${formatCurrency(billing.subtotal)}` : ''}
+            </span>
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px] font-semibold">
+              <button
+                type="button"
+                onClick={() => setViewMode('steps')}
+                className={`px-2 py-0.5 rounded-md transition cursor-pointer ${viewMode === 'steps' ? 'bg-white text-teal-800 shadow-2xs font-bold' : 'text-slate-600 hover:text-slate-900'}`}
+              >
+                Step View
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('continuous')}
+                className={`px-2 py-0.5 rounded-md transition cursor-pointer ${viewMode === 'continuous' ? 'bg-white text-teal-800 shadow-2xs font-bold' : 'text-slate-600 hover:text-slate-900'}`}
+              >
+                All Sections
+              </button>
+            </div>
             {autoSaving ? (
               <span className="text-[11px] font-semibold text-blue-700 flex items-center gap-1">
-                <Loader2 size={11} className="animate-spin" /> Auto-saving...
+                <Loader2 size={11} className="animate-spin" /> Saving...
               </span>
             ) : autoSavedAt ? (
               <span className="text-[11px] font-semibold text-emerald-700 flex items-center gap-1">
-                <CheckCircle2 size={11} /> Auto-saved {autoSavedAt}
+                <CheckCircle2 size={11} /> Saved {autoSavedAt}
               </span>
             ) : null}
           </div>
@@ -1431,11 +1727,11 @@ export default function DischargeTab({ admissionId, admission }: { admissionId: 
           </div>
         )}
 
-        {/* ── TWO-COLUMN WORKSPACE: FORM (LEFT) + CLINICAL COMPANION (RIGHT) ── */}
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 text-left items-start">
+        {/* ── FULL-WIDTH CLEAN WORKSPACE ── */}
+        <div className="space-y-4 text-left">
 
-          {/* ════ LEFT: EDITABLE CLINICAL FORM ════ */}
-          <div className="xl:col-span-9 space-y-4">
+          {/* ════ MAIN EDITABLE CLINICAL FORM (FULL WIDTH) ════ */}
+          <div className="space-y-4">
             <form onSubmit={handleSave} className="space-y-4">
 
               {/* ───────────────── PATIENT INFORMATION (Dynamic from Admission) ───────────────── */}
@@ -1664,107 +1960,306 @@ export default function DischargeTab({ admissionId, admission }: { admissionId: 
                     badge={summary.systemicExamination ? 'Systemic Exam Added' : 'Needs Input for PDF'}
                   >
                     <div className="space-y-4">
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                          <label className="text-xs font-bold text-slate-500 uppercase flex items-center gap-1 mb-1">
-                            <Brain size={12}/> Admission GCS
-                          </label>
-                          <input
-                            type="text"
-                            placeholder="e.g. 15/15"
-                            className="w-full border border-slate-300 rounded p-2.5 text-sm focus:ring-1 focus:ring-teal-500 focus:border-teal-500"
-                            value={summary.admissionGCS}
-                            onChange={e => setSummary({...summary, admissionGCS: e.target.value})}
-                          />
-                        </div>
-                        <div>
-                          <label className="text-xs font-bold text-slate-500 uppercase flex items-center gap-1 mb-1">
-                            <Activity size={12}/> Admission SpO2 Override
-                          </label>
-                          <input
-                            type="text"
-                            placeholder="e.g. 98% (Room Air)"
-                            className="w-full border border-slate-300 rounded p-2.5 text-sm focus:ring-1 focus:ring-teal-500 focus:border-teal-500"
-                            value={summary.admissionSpO2}
-                            onChange={e => setSummary({...summary, admissionSpO2: e.target.value})}
-                          />
-                        </div>
-                        <p className="sm:col-span-2 text-[10px] text-slate-400">
-                          * Admission Vitals (Temp, BP, HR, RR) auto-pull from the first recorded vitals observation.
-                        </p>
-                      </div>
+                      {(() => {
+                        const ex = summary.examDetails || {};
+                        const updateExamDetail = (key: string, val: any) => {
+                          setSummary(s => {
+                            const nextEx = { ...(s.examDetails || {}), [key]: val };
+                            const lines: string[] = [];
+                            const examChecks: [string, string][] = [
+                              ['conscious', 'Conscious'], ['drowsy', 'Drowsy'],
+                              ['oriented', 'Oriented'], ['disoriented', 'Disoriented'],
+                              ['febrile', 'Febrile'], ['afebrile', 'Afebrile'],
+                              ['pallor', 'Pallor'], ['icterus', 'Icterus'], ['cyanosis', 'Cyanosis'],
+                              ['clubbing', 'Clubbing'], ['lymphadenopathy', 'Lymphadenopathy'], ['edema', 'Edema'],
+                            ];
+                            const checked = examChecks.filter(([k]) => Boolean(nextEx[k])).map(([, lbl]) => lbl);
+                            if (nextEx.hydration) checked.push(`Hydration: ${nextEx.hydration}`);
+                            if (checked.length > 0) lines.push(`ON EXAMINATION: ${checked.join(', ')}`);
 
-                      <div>
-                        <div className="flex items-center justify-between flex-wrap gap-2 mb-1.5">
-                          <label className="text-xs font-bold text-violet-800 uppercase tracking-wide flex items-center gap-1.5">
-                            <Stethoscope size={14} className="text-violet-600" />
-                            Systemic Examination (Printed under Section 4 in PDF)
-                          </label>
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            {latestVital?.notes && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSummary(s => {
-                                    const existing = s.systemicExamination ? s.systemicExamination.trim() : '';
-                                    const updated = existing ? `${existing}\n• ${latestVital.notes}` : `• ${latestVital.notes}`;
-                                    return { ...s, systemicExamination: updated };
-                                  });
-                                  toast.success('Added vitals note to systemic examination');
-                                }}
-                                className="text-[11px] font-bold text-teal-800 bg-teal-50 hover:bg-blue-100 border border-blue-200 px-2.5 py-1 rounded flex items-center gap-1 transition shadow-2xs"
-                              >
-                                📥 Copy Vitals Note
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const normalFindings = `RS: Bilateral air entry clear, no added sounds\nCVS: S1, S2 heard, no murmurs\nP/A: Soft, non-tender, normal bowel sounds\nCNS: Conscious, oriented to time, place and person`;
-                                setSummary(s => ({ ...s, systemicExamination: normalFindings }));
-                                toast.success('Inserted standard normal systemic findings');
-                              }}
-                              className="text-[11px] font-bold text-violet-700 bg-violet-50 hover:bg-violet-100 border border-violet-200 px-2.5 py-1 rounded flex items-center gap-1 transition shadow-2xs"
-                            >
-                              ⚡ Insert Standard Normal Findings
-                            </button>
-                          </div>
-                        </div>
+                            const vp: string[] = [];
+                            if (nextEx.bloodPressure) vp.push(`BP: ${nextEx.bloodPressure} mmHg`);
+                            if (nextEx.pulse) vp.push(`Pulse: ${nextEx.pulse}/min`);
+                            if (nextEx.temperature) vp.push(`Temp: ${nextEx.temperature}°F`);
+                            if (nextEx.spO2) vp.push(`SpO2: ${nextEx.spO2}%`);
+                            if (nextEx.respiratoryRate) vp.push(`RR: ${nextEx.respiratoryRate}/min`);
+                            if (nextEx.painScore !== undefined && nextEx.painScore !== '') vp.push(`Pain: ${nextEx.painScore}/10`);
+                            if (vp.length > 0) lines.push(`ADMISSION VITALS: ${vp.join(' | ')}`);
 
-                        {/* Quick System Chips */}
-                        <div className="flex flex-wrap items-center gap-1.5 mb-2 bg-violet-50/50 p-2 rounded border border-violet-100">
-                          <span className="text-[10px] font-black text-violet-700 uppercase tracking-wide mr-1">Quick Tags:</span>
-                          {[
-                            { label: 'RS: Clear', text: 'RS: Bilateral air entry clear, vesicular breath sounds' },
-                            { label: 'CVS: Normal', text: 'CVS: S1 S2 heard, no murmurs' },
-                            { label: 'P/A: Soft & non-tender', text: 'P/A: Soft, non-tender, no organomegaly' },
-                            { label: 'CNS: Conscious & oriented', text: 'CNS: Conscious, alert, oriented to time, place & person' },
-                            { label: 'Local: Clean Wound', text: 'Local: Surgical site clean, dressing intact, no erythema' },
-                          ].map(item => (
-                            <button
-                              key={item.label}
-                              type="button"
-                              onClick={() => {
-                                setSummary(s => {
-                                  const existing = s.systemicExamination ? s.systemicExamination.trim() : '';
-                                  const updated = existing ? `${existing}\n${item.text}` : item.text;
-                                  return { ...s, systemicExamination: updated };
-                                });
-                              }}
-                              className="text-[11px] bg-white hover:bg-violet-100 hover:text-violet-800 text-slate-700 px-2 py-0.5 rounded font-medium border border-slate-300 hover:border-violet-300 transition"
-                            >
-                              + {item.label}
-                            </button>
-                          ))}
-                        </div>
+                            if (nextEx.cvs) lines.push(`CVS: ${nextEx.cvs}`);
+                            if (nextEx.rs) lines.push(`RS: ${nextEx.rs}`);
+                            if (nextEx.pa || nextEx.abdomen) lines.push(`P/A: ${nextEx.pa || nextEx.abdomen}`);
 
+                            const gE = Number(nextEx.gcsE || 0);
+                            const gV = Number(nextEx.gcsV || 0);
+                            const gM = Number(nextEx.gcsM || 0);
+                            const gSum = (nextEx.gcsE || nextEx.gcsV || nextEx.gcsM) ? (gE + gV + gM) : 0;
+                            const cnsParts: string[] = [];
+                            if (gSum > 0) cnsParts.push(`GCS E${gE} V${gV} M${gM} = ${gSum}/15`);
+                            if (nextEx.movingAll4Limbs) cnsParts.push('Moving All 4 Limbs');
+                            const pupParts: string[] = [];
+                            if (nextEx.pupilsR) pupParts.push(`R ${nextEx.pupilsR}mm${nextEx.pupilsRRtl ? ' RTL' : ''}`);
+                            if (nextEx.pupilsL) pupParts.push(`L ${nextEx.pupilsL}mm${nextEx.pupilsLRtl ? ' RTL' : ''}`);
+                            if (pupParts.length > 0) cnsParts.push(`Pupils: ${pupParts.join(' / ')}`);
+                            if (cnsParts.length > 0) lines.push(`CNS: ${cnsParts.join(', ')}`);
+                            if (nextEx.systemicNotes && String(nextEx.systemicNotes).trim()) {
+                              lines.push(`Notes: ${String(nextEx.systemicNotes).trim()}`);
+                            }
+
+                            return {
+                              ...s,
+                              examDetails: nextEx,
+                              admissionGCS: gSum > 0 ? `${gSum}/15` : s.admissionGCS,
+                              admissionSpO2: nextEx.spO2 ? `${String(nextEx.spO2).replace(/%$/, '')}%` : s.admissionSpO2,
+                              systemicExamination: lines.join('\n') || s.systemicExamination
+                            };
+                          });
+                        };
+
+                        const gcsTotal = (ex.gcsE || ex.gcsV || ex.gcsM)
+                          ? (Number(ex.gcsE || 0) + Number(ex.gcsV || 0) + Number(ex.gcsM || 0))
+                          : '';
+
+                        return (
+                          <>
+                            {/* 1. ON EXAMINATION (Exact RH/006 Format) */}
+                            <OnExaminationAndVitalsSection data={ex} updateField={updateExamDetail} />
+
+                            {/* 2. Initial Admission Baseline Vitals (NABH Triage Standard) */}
+                            <div className="p-3 bg-white border border-slate-200 rounded-lg shadow-2xs space-y-2">
+                              <div className="flex items-center justify-between flex-wrap gap-2 pb-1.5 border-b border-slate-100">
+                                <h4 className="text-[11px] font-bold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
+                                  <span className="w-1.5 h-3.5 bg-teal-600 rounded-xs"></span>
+                                  <Activity size={13} className="text-teal-600" />
+                                  <span>Initial Admission Baseline Vitals (NABH Triage Standard)</span>
+                                </h4>
+                              </div>
+                              <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 pt-1 text-xs">
+                                <div className="p-2 bg-slate-50/70 border border-slate-200 rounded-md">
+                                  <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">BP (mmHg)</label>
+                                  <input
+                                    type="text"
+                                    placeholder="e.g. 120/80"
+                                    className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-bold text-slate-900 focus:outline-none focus:border-teal-500"
+                                    value={ex.bloodPressure || ''}
+                                    onChange={e => updateExamDetail('bloodPressure', e.target.value)}
+                                  />
+                                </div>
+                                <div className="p-2 bg-slate-50/70 border border-slate-200 rounded-md">
+                                  <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">Pulse (/min)</label>
+                                  <input
+                                    type="text"
+                                    placeholder="e.g. 76"
+                                    className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-bold text-slate-900 focus:outline-none focus:border-teal-500"
+                                    value={ex.pulse || ''}
+                                    onChange={e => updateExamDetail('pulse', e.target.value)}
+                                  />
+                                </div>
+                                <div className="p-2 bg-slate-50/70 border border-slate-200 rounded-md">
+                                  <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">Temp (°F)</label>
+                                  <input
+                                    type="text"
+                                    placeholder="e.g. 98.6"
+                                    className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-bold text-slate-900 focus:outline-none focus:border-teal-500"
+                                    value={ex.temperature || ''}
+                                    onChange={e => updateExamDetail('temperature', e.target.value)}
+                                  />
+                                </div>
+                                <div className="p-2 bg-slate-50/70 border border-slate-200 rounded-md">
+                                  <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">SpO2 (%)</label>
+                                  <input
+                                    type="text"
+                                    placeholder="e.g. 98"
+                                    className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-bold text-slate-900 focus:outline-none focus:border-teal-500"
+                                    value={ex.spO2 || ''}
+                                    onChange={e => updateExamDetail('spO2', e.target.value)}
+                                  />
+                                </div>
+                                <div className="p-2 bg-slate-50/70 border border-slate-200 rounded-md">
+                                  <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">Resp Rate (/min)</label>
+                                  <input
+                                    type="text"
+                                    placeholder="e.g. 18"
+                                    className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-bold text-slate-900 focus:outline-none focus:border-teal-500"
+                                    value={ex.respiratoryRate || ''}
+                                    onChange={e => updateExamDetail('respiratoryRate', e.target.value)}
+                                  />
+                                </div>
+                                <div className="p-2 bg-slate-50/70 border border-slate-200 rounded-md">
+                                  <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">Pain Score (0-10)</label>
+                                  <input
+                                    type="text"
+                                    placeholder="0"
+                                    className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-bold text-slate-900 focus:outline-none focus:border-teal-500"
+                                    value={ex.painScore ?? ''}
+                                    onChange={e => updateExamDetail('painScore', e.target.value)}
+                                  />
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* 3. Systemic Examination (Exact RH/006 Format) */}
+                            <div className="p-3 bg-white border border-slate-200 rounded-lg shadow-2xs space-y-2.5">
+                              <div className="flex items-center justify-between pb-1.5 border-b border-slate-100">
+                                <h4 className="text-[11px] font-bold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
+                                  <span className="w-1.5 h-3.5 bg-emerald-600 rounded-xs"></span>
+                                  <span>Systemic Examination</span>
+                                </h4>
+                                <span className="text-[9.5px] bg-slate-100 text-slate-700 border border-slate-200 px-2 py-0.5 rounded font-semibold">
+                                  NABH Clinical Exam
+                                </span>
+                              </div>
+                              <div className="space-y-2">
+                                <div className="flex items-center gap-2">
+                                  <span className="w-44 font-bold text-slate-700 shrink-0 text-xs">Cardiovascular System :</span>
+                                  <input
+                                    type="text"
+                                    placeholder="S1, S2 heard, no murmurs"
+                                    className="flex-1 px-2.5 py-1.5 bg-white border border-slate-300 rounded-md text-xs focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 focus:outline-none transition"
+                                    value={ex.cvs || ''}
+                                    onChange={e => updateExamDetail('cvs', e.target.value)}
+                                  />
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <span className="w-44 font-bold text-slate-700 shrink-0 text-xs">Respiratory System :</span>
+                                  <input
+                                    type="text"
+                                    placeholder="Bilateral vesicular breath sounds"
+                                    className="flex-1 px-2.5 py-1.5 bg-white border border-slate-300 rounded-md text-xs focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 focus:outline-none transition"
+                                    value={ex.rs || ''}
+                                    onChange={e => updateExamDetail('rs', e.target.value)}
+                                  />
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <span className="w-44 font-bold text-slate-700 shrink-0 text-xs">Per Abdomen :</span>
+                                  <input
+                                    type="text"
+                                    placeholder="Soft, non-tender, no organomegaly"
+                                    className="flex-1 px-2.5 py-1.5 bg-white border border-slate-300 rounded-md text-xs focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 focus:outline-none transition"
+                                    value={ex.pa ?? ex.abdomen ?? ''}
+                                    onChange={e => updateExamDetail('pa', e.target.value)}
+                                  />
+                                </div>
+                                <div className="border-t border-slate-100 pt-2 space-y-2">
+                                  <div className="flex items-center gap-2 flex-wrap text-xs">
+                                    <span className="font-bold text-slate-800">Central Nervous System :</span>
+                                    <span className="font-semibold text-slate-600 ml-1">GCS :</span>
+                                    <span className="font-bold text-slate-500">E</span>
+                                    <input
+                                      type="text"
+                                      placeholder="4"
+                                      className="w-9 px-1 py-1 text-center font-bold bg-white border border-slate-300 rounded-md text-xs focus:outline-none focus:border-teal-500"
+                                      value={ex.gcsE || ''}
+                                      onChange={e => updateExamDetail('gcsE', e.target.value)}
+                                    />
+                                    <span className="font-bold text-slate-500">V</span>
+                                    <input
+                                      type="text"
+                                      placeholder="5"
+                                      className="w-9 px-1 py-1 text-center font-bold bg-white border border-slate-300 rounded-md text-xs focus:outline-none focus:border-teal-500"
+                                      value={ex.gcsV || ''}
+                                      onChange={e => updateExamDetail('gcsV', e.target.value)}
+                                    />
+                                    <span className="font-bold text-slate-500">M</span>
+                                    <input
+                                      type="text"
+                                      placeholder="6"
+                                      className="w-9 px-1 py-1 text-center font-bold bg-white border border-slate-300 rounded-md text-xs focus:outline-none focus:border-teal-500"
+                                      value={ex.gcsM || ''}
+                                      onChange={e => updateExamDetail('gcsM', e.target.value)}
+                                    />
+                                    <span className="font-bold text-slate-400">=</span>
+                                    <span className="font-black text-teal-800 px-2 py-0.5 bg-teal-50 border border-teal-200 rounded-md text-xs">
+                                      {gcsTotal || '—'}
+                                    </span>
+                                    <span className="text-slate-500 font-medium">/ 15</span>
+                                  </div>
+
+                                  <div className="flex items-center justify-between flex-wrap gap-2 text-xs pt-1">
+                                    <label className="inline-flex items-center gap-2 cursor-pointer bg-slate-50 px-2 py-1 rounded border border-slate-200 hover:bg-slate-100 transition">
+                                      <input
+                                        type="checkbox"
+                                        checked={!!ex.movingAll4Limbs}
+                                        onChange={e => updateExamDetail('movingAll4Limbs', e.target.checked)}
+                                        className="accent-teal-700 w-3.5 h-3.5 rounded"
+                                      />
+                                      <span className="font-bold text-slate-800 text-xs">Moving All 4 Limbs</span>
+                                    </label>
+
+                                    <div className="flex items-center gap-2 flex-wrap text-xs">
+                                      <span className="font-bold text-slate-700">Pupils :</span>
+                                      <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-2 py-0.5 rounded-md">
+                                        <span className="font-black px-1.5 py-0.2 bg-white border border-slate-300 rounded text-[10px] text-slate-700">R</span>
+                                        <input
+                                          type="text"
+                                          placeholder="3"
+                                          className="w-8 px-1 py-0.5 text-center bg-white border border-slate-300 rounded text-xs focus:outline-none focus:border-teal-600"
+                                          value={ex.pupilsR || ''}
+                                          onChange={e => updateExamDetail('pupilsR', e.target.value)}
+                                        />
+                                        <span className="text-[11px] text-slate-600 font-medium">mm</span>
+                                        <label className="inline-flex items-center gap-1 ml-0.5 cursor-pointer">
+                                          <input
+                                            type="checkbox"
+                                            checked={!!ex.pupilsRRtl}
+                                            onChange={e => updateExamDetail('pupilsRRtl', e.target.checked)}
+                                            className="accent-teal-700"
+                                          />
+                                          <span className="text-[11px] font-bold text-slate-700">RTL</span>
+                                        </label>
+                                      </div>
+
+                                      <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-2 py-0.5 rounded-md">
+                                        <span className="font-black px-1.5 py-0.2 bg-white border border-slate-300 rounded text-[10px] text-slate-700">L</span>
+                                        <input
+                                          type="text"
+                                          placeholder="3"
+                                          className="w-8 px-1 py-0.5 text-center bg-white border border-slate-300 rounded text-xs focus:outline-none focus:border-teal-600"
+                                          value={ex.pupilsL || ''}
+                                          onChange={e => updateExamDetail('pupilsL', e.target.value)}
+                                        />
+                                        <span className="text-[11px] text-slate-600 font-medium">mm</span>
+                                        <label className="inline-flex items-center gap-1 ml-0.5 cursor-pointer">
+                                          <input
+                                            type="checkbox"
+                                            checked={!!ex.pupilsLRtl}
+                                            onChange={e => updateExamDetail('pupilsLRtl', e.target.checked)}
+                                            className="accent-teal-700"
+                                          />
+                                          <span className="text-[11px] font-bold text-slate-700">RTL</span>
+                                        </label>
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-start gap-2 pt-1">
+                                    <span className="font-bold text-slate-700 text-xs pt-1.5 shrink-0">Notes :</span>
+                                    <textarea
+                                      rows={2}
+                                      placeholder="Additional systemic examination notes..."
+                                      className="flex-1 px-2.5 py-1.5 bg-white border border-slate-300 rounded-md text-xs resize-none focus:outline-none focus:border-teal-500"
+                                      value={ex.systemicNotes || ''}
+                                      onChange={e => updateExamDetail('systemicNotes', e.target.value)}
+                                    />
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          </>
+                        );
+                      })()}
+
+                      {/* Synced PDF Summary Text */}
+                      <details className="bg-slate-50 border border-slate-200 rounded-md p-2">
+                        <summary className="text-[11px] font-bold text-violet-800 cursor-pointer select-none">
+                          Systemic Examination Text (Printed under Section 4 in PDF)
+                        </summary>
                         <textarea
-                          className="w-full border border-slate-300 rounded p-3 text-sm min-h-[110px] focus:ring-1 focus:ring-teal-500 focus:border-teal-500 font-sans text-xs leading-relaxed transition"
-                          placeholder="Enter systemic findings:&#10;RS: Bilateral air entry clear&#10;CVS: S1, S2 heard&#10;P/A: Soft, non-tender&#10;CNS: Conscious, oriented"
+                          className="w-full mt-2 border border-slate-300 rounded p-2.5 min-h-[90px] focus:ring-1 focus:ring-teal-500 focus:border-teal-500 font-sans text-xs leading-relaxed bg-white"
                           value={summary.systemicExamination}
                           onChange={e => setSummary({...summary, systemicExamination: e.target.value})}
                         />
-                      </div>
+                      </details>
                     </div>
                   </SectionCard>
                 </div>
@@ -1960,7 +2455,6 @@ export default function DischargeTab({ admissionId, admission }: { admissionId: 
                                   <th className="px-3 py-2 font-medium">Dose</th>
                                   <th className="px-3 py-2 font-medium">Route</th>
                                   <th className="px-3 py-2 font-medium">Freq</th>
-                                  <th className="px-3 py-2 font-medium">Duration</th>
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-slate-100 bg-white">
@@ -1970,7 +2464,6 @@ export default function DischargeTab({ admissionId, admission }: { admissionId: 
                                     <td className="px-3 py-2 text-slate-600">{m.dosage || '-'}</td>
                                     <td className="px-3 py-2 text-slate-600">{m.route || '-'}</td>
                                     <td className="px-3 py-2 text-slate-600">{m.frequency || '-'}</td>
-                                    <td className="px-3 py-2 text-slate-600">{m.duration ? `${m.duration} days` : '-'}</td>
                                   </tr>
                                 ))}
                               </tbody>
@@ -1978,6 +2471,186 @@ export default function DischargeTab({ admissionId, admission }: { admissionId: 
                           </div>
                         </div>
                       )}
+
+                      {/* Condition at Discharge (Latest Pre-Discharge ON EXAMINATION, Vitals & Systemic Exam) */}
+                      <div className="p-3.5 bg-emerald-50/40 border border-emerald-200 rounded-lg space-y-3">
+                        <div className="flex items-center justify-between flex-wrap gap-2 pb-1.5 border-b border-emerald-200">
+                          <h4 className="text-xs font-extrabold text-emerald-950 uppercase tracking-wide flex items-center gap-1.5">
+                            <CheckCircle2 size={14} className="text-emerald-700" />
+                            <span>Condition at Discharge (Latest Pre-Discharge Examination &amp; Vitals)</span>
+                          </h4>
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200">
+                            Auto-pulled from Latest Vitals &amp; Progress
+                          </span>
+                        </div>
+                        {(() => {
+                          const dex = summary.dischargeExamDetails || {};
+                          const updateDischargeExamDetail = (key: string, val: any) => {
+                            setSummary(s => {
+                              const nextEx = { ...(s.dischargeExamDetails || {}), [key]: val };
+                              const lines: string[] = [];
+                              const examChecks: [string, string][] = [
+                                ['conscious', 'Conscious'], ['drowsy', 'Drowsy'],
+                                ['oriented', 'Oriented'], ['disoriented', 'Disoriented'],
+                                ['febrile', 'Febrile'], ['afebrile', 'Afebrile'],
+                                ['pallor', 'Pallor'], ['icterus', 'Icterus'], ['cyanosis', 'Cyanosis'],
+                                ['clubbing', 'Clubbing'], ['lymphadenopathy', 'Lymphadenopathy'], ['edema', 'Edema'],
+                              ];
+                              const checked = examChecks.filter(([k]) => Boolean(nextEx[k])).map(([, lbl]) => lbl);
+                              if (nextEx.hydration) checked.push(`Hydration: ${nextEx.hydration}`);
+                              if (checked.length > 0) lines.push(`ON EXAMINATION: ${checked.join(', ')}`);
+
+                              const vp: string[] = [];
+                              if (nextEx.bloodPressure) vp.push(`BP: ${nextEx.bloodPressure} mmHg`);
+                              if (nextEx.pulse) vp.push(`Pulse: ${nextEx.pulse}/min`);
+                              if (nextEx.temperature) vp.push(`Temp: ${nextEx.temperature}°F`);
+                              if (nextEx.spO2) vp.push(`SpO2: ${nextEx.spO2}%`);
+                              if (nextEx.respiratoryRate) vp.push(`RR: ${nextEx.respiratoryRate}/min`);
+                              if (nextEx.painScore !== undefined && nextEx.painScore !== '') vp.push(`Pain: ${nextEx.painScore}/10`);
+                              if (vp.length > 0) lines.push(`VITALS AT DISCHARGE: ${vp.join(' | ')}`);
+
+                              if (nextEx.cvs) lines.push(`CVS: ${nextEx.cvs}`);
+                              if (nextEx.rs) lines.push(`RS: ${nextEx.rs}`);
+                              if (nextEx.pa || nextEx.abdomen) lines.push(`P/A: ${nextEx.pa || nextEx.abdomen}`);
+
+                              const gE = Number(nextEx.gcsE || 0);
+                              const gV = Number(nextEx.gcsV || 0);
+                              const gM = Number(nextEx.gcsM || 0);
+                              const gSum = (nextEx.gcsE || nextEx.gcsV || nextEx.gcsM) ? (gE + gV + gM) : 0;
+                              const cnsParts: string[] = [];
+                              if (gSum > 0) cnsParts.push(`GCS E${gE} V${gV} M${gM} = ${gSum}/15`);
+                              if (nextEx.movingAll4Limbs) cnsParts.push('Moving All 4 Limbs');
+                              const pupParts: string[] = [];
+                              if (nextEx.pupilsR) pupParts.push(`R ${nextEx.pupilsR}mm${nextEx.pupilsRRtl ? ' RTL' : ''}`);
+                              if (nextEx.pupilsL) pupParts.push(`L ${nextEx.pupilsL}mm${nextEx.pupilsLRtl ? ' RTL' : ''}`);
+                              if (pupParts.length > 0) cnsParts.push(`Pupils: ${pupParts.join(' / ')}`);
+                              if (cnsParts.length > 0) lines.push(`CNS: ${cnsParts.join(', ')}`);
+                              if (nextEx.systemicNotes && String(nextEx.systemicNotes).trim()) {
+                                lines.push(`Notes: ${String(nextEx.systemicNotes).trim()}`);
+                              }
+
+                              return {
+                                ...s,
+                                dischargeExamDetails: nextEx,
+                                dischargeConditionSummary: lines.join('\n') || s.dischargeConditionSummary
+                              };
+                            });
+                          };
+
+                          const dGcsTotal = (dex.gcsE || dex.gcsV || dex.gcsM)
+                            ? (Number(dex.gcsE || 0) + Number(dex.gcsV || 0) + Number(dex.gcsM || 0))
+                            : '';
+
+                          return (
+                            <>
+                              <OnExaminationAndVitalsSection data={dex} updateField={updateDischargeExamDetail} />
+
+                              <div className="p-3 bg-white border border-slate-200 rounded-lg shadow-2xs space-y-2">
+                                <h4 className="text-[11px] font-bold text-slate-800 uppercase tracking-wide flex items-center gap-1.5 pb-1.5 border-b border-slate-100">
+                                  <span className="w-1.5 h-3.5 bg-teal-600 rounded-xs"></span>
+                                  <Activity size={13} className="text-teal-600" />
+                                  <span>Latest Vitals Before Discharge</span>
+                                </h4>
+                                <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 pt-1 text-xs">
+                                  <div className="p-2 bg-slate-50/70 border border-slate-200 rounded-md">
+                                    <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">BP (mmHg)</label>
+                                    <input type="text" placeholder="e.g. 120/80" className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-bold text-slate-900 focus:outline-none focus:border-teal-500" value={dex.bloodPressure || ''} onChange={e => updateDischargeExamDetail('bloodPressure', e.target.value)} />
+                                  </div>
+                                  <div className="p-2 bg-slate-50/70 border border-slate-200 rounded-md">
+                                    <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">Pulse (/min)</label>
+                                    <input type="text" placeholder="e.g. 76" className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-bold text-slate-900 focus:outline-none focus:border-teal-500" value={dex.pulse || ''} onChange={e => updateDischargeExamDetail('pulse', e.target.value)} />
+                                  </div>
+                                  <div className="p-2 bg-slate-50/70 border border-slate-200 rounded-md">
+                                    <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">Temp (°F)</label>
+                                    <input type="text" placeholder="e.g. 98.6" className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-bold text-slate-900 focus:outline-none focus:border-teal-500" value={dex.temperature || ''} onChange={e => updateDischargeExamDetail('temperature', e.target.value)} />
+                                  </div>
+                                  <div className="p-2 bg-slate-50/70 border border-slate-200 rounded-md">
+                                    <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">SpO2 (%)</label>
+                                    <input type="text" placeholder="e.g. 98" className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-bold text-slate-900 focus:outline-none focus:border-teal-500" value={dex.spO2 || ''} onChange={e => updateDischargeExamDetail('spO2', e.target.value)} />
+                                  </div>
+                                  <div className="p-2 bg-slate-50/70 border border-slate-200 rounded-md">
+                                    <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">Resp Rate (/min)</label>
+                                    <input type="text" placeholder="e.g. 18" className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-bold text-slate-900 focus:outline-none focus:border-teal-500" value={dex.respiratoryRate || ''} onChange={e => updateDischargeExamDetail('respiratoryRate', e.target.value)} />
+                                  </div>
+                                  <div className="p-2 bg-slate-50/70 border border-slate-200 rounded-md">
+                                    <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">Pain Score (0-10)</label>
+                                    <input type="text" placeholder="0" className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-bold text-slate-900 focus:outline-none focus:border-teal-500" value={dex.painScore ?? ''} onChange={e => updateDischargeExamDetail('painScore', e.target.value)} />
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="p-3 bg-white border border-slate-200 rounded-lg shadow-2xs space-y-2.5">
+                                <div className="flex items-center justify-between pb-1.5 border-b border-slate-100">
+                                  <h4 className="text-[11px] font-bold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
+                                    <span className="w-1.5 h-3.5 bg-emerald-600 rounded-xs"></span>
+                                    <span>Systemic Examination at Discharge</span>
+                                  </h4>
+                                </div>
+                                <div className="space-y-2">
+                                  <div className="flex items-center gap-2">
+                                    <span className="w-44 font-bold text-slate-700 shrink-0 text-xs">Cardiovascular System :</span>
+                                    <input type="text" placeholder="S1, S2 heard, no murmurs" className="flex-1 px-2.5 py-1.5 bg-white border border-slate-300 rounded-md text-xs focus:outline-none focus:border-teal-500" value={dex.cvs || ''} onChange={e => updateDischargeExamDetail('cvs', e.target.value)} />
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    <span className="w-44 font-bold text-slate-700 shrink-0 text-xs">Respiratory System :</span>
+                                    <input type="text" placeholder="Bilateral vesicular breath sounds" className="flex-1 px-2.5 py-1.5 bg-white border border-slate-300 rounded-md text-xs focus:outline-none focus:border-teal-500" value={dex.rs || ''} onChange={e => updateDischargeExamDetail('rs', e.target.value)} />
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    <span className="w-44 font-bold text-slate-700 shrink-0 text-xs">Per Abdomen :</span>
+                                    <input type="text" placeholder="Soft, non-tender, no organomegaly" className="flex-1 px-2.5 py-1.5 bg-white border border-slate-300 rounded-md text-xs focus:outline-none focus:border-teal-500" value={dex.pa ?? dex.abdomen ?? ''} onChange={e => updateDischargeExamDetail('pa', e.target.value)} />
+                                  </div>
+                                  <div className="border-t border-slate-100 pt-2 space-y-2">
+                                    <div className="flex items-center gap-2 flex-wrap text-xs">
+                                      <span className="font-bold text-slate-800">Central Nervous System :</span>
+                                      <span className="font-semibold text-slate-600 ml-1">GCS :</span>
+                                      <span className="font-bold text-slate-500">E</span>
+                                      <input type="text" placeholder="4" className="w-9 px-1 py-1 text-center font-bold bg-white border border-slate-300 rounded-md text-xs focus:outline-none focus:border-teal-500" value={dex.gcsE || ''} onChange={e => updateDischargeExamDetail('gcsE', e.target.value)} />
+                                      <span className="font-bold text-slate-500">V</span>
+                                      <input type="text" placeholder="5" className="w-9 px-1 py-1 text-center font-bold bg-white border border-slate-300 rounded-md text-xs focus:outline-none focus:border-teal-500" value={dex.gcsV || ''} onChange={e => updateDischargeExamDetail('gcsV', e.target.value)} />
+                                      <span className="font-bold text-slate-500">M</span>
+                                      <input type="text" placeholder="6" className="w-9 px-1 py-1 text-center font-bold bg-white border border-slate-300 rounded-md text-xs focus:outline-none focus:border-teal-500" value={dex.gcsM || ''} onChange={e => updateDischargeExamDetail('gcsM', e.target.value)} />
+                                      <span className="font-bold text-slate-400">=</span>
+                                      <span className="font-black text-teal-800 px-2 py-0.5 bg-teal-50 border border-teal-200 rounded-md text-xs">{dGcsTotal || '—'}</span>
+                                      <span className="text-slate-500 font-medium">/ 15</span>
+                                    </div>
+                                    <div className="flex items-center justify-between flex-wrap gap-2 text-xs pt-1">
+                                      <label className="inline-flex items-center gap-2 cursor-pointer bg-slate-50 px-2 py-1 rounded border border-slate-200 hover:bg-slate-100 transition">
+                                        <input type="checkbox" checked={!!dex.movingAll4Limbs} onChange={e => updateDischargeExamDetail('movingAll4Limbs', e.target.checked)} className="accent-teal-700 w-3.5 h-3.5 rounded" />
+                                        <span className="font-bold text-slate-800 text-xs">Moving All 4 Limbs</span>
+                                      </label>
+                                      <div className="flex items-center gap-2 flex-wrap text-xs">
+                                        <span className="font-bold text-slate-700">Pupils :</span>
+                                        <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-2 py-0.5 rounded-md">
+                                          <span className="font-black px-1.5 py-0.2 bg-white border border-slate-300 rounded text-[10px] text-slate-700">R</span>
+                                          <input type="text" placeholder="3" className="w-8 px-1 py-0.5 text-center bg-white border border-slate-300 rounded text-xs focus:outline-none focus:border-teal-600" value={dex.pupilsR || ''} onChange={e => updateDischargeExamDetail('pupilsR', e.target.value)} />
+                                          <span className="text-[11px] text-slate-600 font-medium">mm</span>
+                                          <label className="inline-flex items-center gap-1 ml-0.5 cursor-pointer">
+                                            <input type="checkbox" checked={!!dex.pupilsRRtl} onChange={e => updateDischargeExamDetail('pupilsRRtl', e.target.checked)} className="accent-teal-700" />
+                                            <span className="text-[11px] font-bold text-slate-700">RTL</span>
+                                          </label>
+                                        </div>
+                                        <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-2 py-0.5 rounded-md">
+                                          <span className="font-black px-1.5 py-0.2 bg-white border border-slate-300 rounded text-[10px] text-slate-700">L</span>
+                                          <input type="text" placeholder="3" className="w-8 px-1 py-0.5 text-center bg-white border border-slate-300 rounded text-xs focus:outline-none focus:border-teal-600" value={dex.pupilsL || ''} onChange={e => updateDischargeExamDetail('pupilsL', e.target.value)} />
+                                          <span className="text-[11px] text-slate-600 font-medium">mm</span>
+                                          <label className="inline-flex items-center gap-1 ml-0.5 cursor-pointer">
+                                            <input type="checkbox" checked={!!dex.pupilsLRtl} onChange={e => updateDischargeExamDetail('pupilsLRtl', e.target.checked)} className="accent-teal-700" />
+                                            <span className="text-[11px] font-bold text-slate-700">RTL</span>
+                                          </label>
+                                        </div>
+                                      </div>
+                                    </div>
+                                    <div className="flex items-start gap-2 pt-1">
+                                      <span className="font-bold text-slate-700 text-xs pt-1.5 shrink-0">Notes :</span>
+                                      <textarea rows={2} placeholder="Additional systemic examination notes..." className="flex-1 px-2.5 py-1.5 bg-white border border-slate-300 rounded-md text-xs resize-none focus:outline-none focus:border-teal-500" value={dex.systemicNotes || ''} onChange={e => updateDischargeExamDetail('systemicNotes', e.target.value)} />
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+                            </>
+                          );
+                        })()}
+                      </div>
 
                       <div>
                         <label className="text-xs font-bold text-slate-500 uppercase tracking-wide">Hospital Course & Progress</label>
@@ -2295,6 +2968,71 @@ export default function DischargeTab({ admissionId, admission }: { admissionId: 
                         </div>
                       </div>
 
+                      {/* Inline NABH Readiness Checklist & Billing Clearance (Full-Width 2-Col) */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-200">
+                        <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <p className="font-bold text-xs text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
+                              <CheckCircle size={14} className="text-emerald-600" />
+                              Discharge Readiness (NABH COP.18)
+                            </p>
+                            <span className="text-[10px] font-mono font-bold px-2 py-0.5 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-full">
+                              {Object.values(checklist).filter(Boolean).length}/6 Done
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs text-slate-700">
+                            {[
+                              { key: 'billCleared', label: 'Final bill cleared at cashier' },
+                              { key: 'medsReconciled', label: 'Take-home meds prescribed (MOM.7)' },
+                              { key: 'summaryExplained', label: 'Summary explained in Tamil/English' },
+                              { key: 'warningSignsExplained', label: 'Emergency signs & helpline given' },
+                              { key: 'followUpScheduled', label: 'Follow-up appointment advised' },
+                              { key: 'itemsReturned', label: 'Belongings & reports handed over' },
+                            ].map((item) => (
+                              <label key={item.key} className="flex items-center gap-2 cursor-pointer select-none py-1 px-2 bg-white rounded border border-slate-200">
+                                <input
+                                  type="checkbox"
+                                  checked={(checklist as any)[item.key]}
+                                  onChange={(e) => setChecklist({ ...checklist, [item.key]: e.target.checked })}
+                                  className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                                />
+                                <span className={`text-[11px] ${(checklist as any)[item.key] ? 'line-through text-slate-400' : 'text-slate-700 font-medium'}`}>
+                                  {item.label}
+                                </span>
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+
+                        {billing && (
+                          <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
+                                <Receipt size={13} className="text-teal-700" />
+                                Billing Clearance Snapshot
+                              </span>
+                              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                ipBillRequest?.status === 'PAID' ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-amber-100 text-amber-800 border border-amber-300'
+                              }`}>
+                                {ipBillRequest?.status === 'PAID' ? 'PAID' : 'PENDING'}
+                              </span>
+                            </div>
+                            <div className="space-y-1 text-xs bg-white p-2.5 rounded border border-slate-200">
+                              {billing.breakdown && Object.entries(billing.breakdown).slice(0, 4).map(([key, item]: [string, any]) => (
+                                <div key={key} className="flex justify-between text-slate-600 text-[11px]">
+                                  <span className="capitalize">{key.replace(/([A-Z])/g, ' $1')}</span>
+                                  <span className="font-semibold text-slate-800">{formatCurrency(item.amount)}</span>
+                                </div>
+                              ))}
+                              <div className="flex justify-between text-xs font-bold pt-1.5 border-t border-slate-200 mt-1">
+                                <span className="text-slate-700">Total Payable</span>
+                                <span className="text-teal-800 font-black">{formatCurrency(billing.subtotal)}</span>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
                     </div>
                   </SectionCard>
                 </div>
@@ -2346,192 +3084,6 @@ export default function DischargeTab({ admissionId, admission }: { admissionId: 
                 </div>
               </div>
             </form>
-          </div>
-
-          {/* ════ RIGHT: COMPACT CLINICAL COMPANION SIDEBAR ════ */}
-          <div className="xl:col-span-3 space-y-3">
-
-            {/* Compact Companion Tabs in OP Theme */}
-            <div className="bg-white border border-slate-300 rounded shadow-2xs overflow-hidden">
-              <div className="grid grid-cols-3 border-b border-slate-200 text-xs font-semibold bg-slate-50">
-                <button
-                  type="button"
-                  onClick={() => setSidebarTab('checklist')}
-                  className={`py-2 px-1 text-center transition flex items-center justify-center gap-1 cursor-pointer ${
-                    sidebarTab === 'checklist' ? 'bg-white border-b-2 border-teal-600 text-teal-900 font-bold' : 'text-slate-500 hover:text-slate-900'
-                  }`}
-                >
-                  <CheckSquare size={13} /> NABH Check
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSidebarTab('vitals')}
-                  className={`py-2 px-1 text-center transition flex items-center justify-center gap-1 cursor-pointer ${
-                    sidebarTab === 'vitals' ? 'bg-white border-b-2 border-teal-600 text-teal-900 font-bold' : 'text-slate-500 hover:text-slate-900'
-                  }`}
-                >
-                  <Heart size={13} /> Vitals
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSidebarTab('diagnostics')}
-                  className={`py-2 px-1 text-center transition flex items-center justify-center gap-1 cursor-pointer ${
-                    sidebarTab === 'diagnostics' ? 'bg-white border-b-2 border-teal-600 text-teal-900 font-bold' : 'text-slate-500 hover:text-slate-900'
-                  }`}
-                >
-                  <Microscope size={13} /> Clinical
-                </button>
-              </div>
-
-              {/* TAB 1: CHECKLIST & BILLING */}
-              {sidebarTab === 'checklist' && (
-                <div className="p-3 space-y-3">
-                  {/* NABH Pre-Discharge Interactive Checklist */}
-                  <div>
-                    <div className="flex items-center justify-between mb-2">
-                      <p className="font-bold text-xs text-slate-800 uppercase tracking-wide flex items-center gap-1">
-                        <CheckCircle size={14} className="text-emerald-600" />
-                        Discharge Readiness (COP.18)
-                      </p>
-                      <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded">
-                        {Object.values(checklist).filter(Boolean).length}/6 Done
-                      </span>
-                    </div>
-
-                    <div className="space-y-1.5 text-xs text-slate-700 bg-slate-50 p-2 rounded border border-slate-200">
-                      {[
-                        { key: 'billCleared', label: 'Final bill cleared at cashier' },
-                        { key: 'medsReconciled', label: 'Take-home medications prescribed (MOM.7)' },
-                        { key: 'summaryExplained', label: 'Discharge summary explained in Tamil/English' },
-                        { key: 'warningSignsExplained', label: 'Emergency warning signs & helpline given' },
-                        { key: 'followUpScheduled', label: 'Follow-up appointment advised' },
-                        { key: 'itemsReturned', label: 'Hospital belongings & reports handed over' },
-                      ].map((item) => (
-                        <label key={item.key} className="flex items-center gap-2 cursor-pointer select-none py-0.5">
-                          <input
-                            type="checkbox"
-                            checked={(checklist as any)[item.key]}
-                            onChange={(e) => setChecklist({ ...checklist, [item.key]: e.target.checked })}
-                            className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
-                          />
-                          <span className={`text-[11px] ${(checklist as any)[item.key] ? 'line-through text-slate-400' : 'text-slate-700 font-medium'}`}>
-                            {item.label}
-                          </span>
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Billing Breakdown */}
-                  {billing && (
-                    <div className="pt-2 border-t border-slate-200">
-                      <div className="flex items-center justify-between mb-2">
-                        <span className="text-xs font-bold text-slate-700 uppercase tracking-wide flex items-center gap-1">
-                          <Receipt size={13} className="text-teal-700" />
-                          Billing Snapshot
-                        </span>
-                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${
-                          ipBillRequest?.status === 'PAID' ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-amber-100 text-amber-800 border border-amber-300'
-                        }`}>
-                          {ipBillRequest?.status === 'PAID' ? 'PAID' : 'PENDING'}
-                        </span>
-                      </div>
-                      <div className="space-y-1 text-xs">
-                        {billing.breakdown && Object.entries(billing.breakdown).slice(0, 4).map(([key, item]: [string, any]) => (
-                          <div key={key} className="flex justify-between text-slate-600 text-[11px]">
-                            <span className="capitalize">{key.replace(/([A-Z])/g, ' $1')}</span>
-                            <span className="font-semibold text-slate-800">{formatCurrency(item.amount)}</span>
-                          </div>
-                        ))}
-                        <div className="flex justify-between text-xs font-bold pt-1.5 border-t border-slate-200 mt-1">
-                          <span className="text-slate-700">Total Payable</span>
-                          <span className="text-teal-800 font-black">{formatCurrency(billing.subtotal)}</span>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* TAB 2: VITALS SNAPSHOT */}
-              {sidebarTab === 'vitals' && (
-                <div className="p-3.5 space-y-3">
-                  {latestVital ? (
-                    <div>
-                      <div className="flex items-center justify-between mb-2">
-                        <span className="text-xs font-bold text-slate-700 uppercase tracking-wide">Last Recorded Observation</span>
-                        <span className="text-[10px] text-slate-400">{new Date(latestVital.observationDate).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                      </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        {[
-                          { label: 'Temp', value: latestVital.temperature, unit: '°F' },
-                          { label: 'Blood Pressure', value: latestVital.bloodPressure, unit: 'mmHg' },
-                          { label: 'Pulse', value: latestVital.pulse, unit: 'bpm' },
-                          { label: 'Resp. Rate', value: latestVital.respiratoryRate, unit: '/min' },
-                          { label: 'SpO2', value: latestVital.spO2, unit: '%' },
-                          { label: 'GCS', value: summary.admissionGCS || '15/15', unit: 'Score' },
-                        ].map((v) => v.value ? (
-                          <div key={v.label} className="bg-slate-50 p-2 text-center border border-slate-200">
-                            <p className="text-[9px] font-bold text-slate-400 uppercase tracking-widest">{v.label}</p>
-                            <p className="text-sm font-black text-slate-800">{v.value}</p>
-                            <p className="text-[9px] text-slate-400">{v.unit}</p>
-                          </div>
-                        ) : null)}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="text-center py-6 text-slate-400 text-xs">
-                      No vitals recorded during stay.
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* TAB 3: DIAGNOSTICS & PROCEDURES */}
-              {sidebarTab === 'diagnostics' && (
-                <div className="p-3.5 space-y-3">
-                  <div>
-                    <span className="text-xs font-bold text-slate-700 uppercase tracking-wide block mb-1.5">
-                      Diagnostics Ordered ({allDiagItems.length})
-                    </span>
-                    {allDiagItems.length > 0 ? (
-                      <div className="space-y-1 max-h-40 overflow-y-auto">
-                        {allDiagItems.map((item: any, i: number) => (
-                          <div key={i} className="flex items-center justify-between text-xs py-1 border-b border-slate-100 last:border-0">
-                            <span className="text-slate-700 text-[11px] font-medium truncate">• {item.bodyPart || item.scanType}</span>
-                            <span className={`text-[9px] font-bold px-1.5 py-0.2 shrink-0 ${
-                              item.status === 'COMPLETED' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
-                            }`}>
-                              {item.status}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="text-xs text-slate-400 italic">No diagnostic orders recorded.</p>
-                    )}
-                  </div>
-
-                  {procedures.length > 0 && (
-                    <div className="pt-2 border-t border-slate-200">
-                      <span className="text-xs font-bold text-slate-700 uppercase tracking-wide block mb-1.5">
-                        Procedures ({procedures.length})
-                      </span>
-                      <div className="space-y-1 text-xs">
-                        {procedures.map((p: any, i: number) => (
-                          <div key={i} className="text-[11px] text-slate-700 py-1 border-b border-slate-100 last:border-0">
-                            <p className="font-semibold">• {p.procedureName}</p>
-                            <p className="text-slate-400 text-[10px]">{p.performedBy ? `By ${p.performedBy}` : ''}</p>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-
           </div>
         </div>
 

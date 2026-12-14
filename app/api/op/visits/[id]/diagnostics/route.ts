@@ -2,6 +2,8 @@ import { withAuth } from '@/lib/api-auth';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getSession } from '@/lib/session';
+import { getServerHospitalTimezone } from '@/lib/services/hospital-time.service';
+import { getHospitalDayRange, getHospitalTodayYMD } from '@/lib/utils/time';
 
 async function _hms_POST(request: NextRequest, { params }: { params: { id: string } }) {
     try {
@@ -64,11 +66,13 @@ async function _hms_POST(request: NextRequest, { params }: { params: { id: strin
         const finalAmount = Math.max(Number(totalCost || 0), calculatedTotal);
 
         // Generate Request Number
-        const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+        const hospitalTz = await getServerHospitalTimezone();
+        const dateStr = getHospitalTodayYMD(hospitalTz).replace(/-/g, '');
+        const startOfDay = getHospitalDayRange(new Date(), hospitalTz).start;
         const countStr = await prisma.cashierPaymentRequest.count({
             where: {
                 createdAt: {
-                    gte: new Date(new Date().setHours(0, 0, 0, 0)),
+                    gte: startOfDay,
                 }
             }
         });

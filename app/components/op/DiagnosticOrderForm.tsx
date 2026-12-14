@@ -415,7 +415,7 @@ export default function DiagnosticOrderForm({ opVisitId, onSuccess, onCancel }: 
                                                         <span className="text-[9px] font-bold text-slate-400 uppercase">{item.scanType}</span>
                                                     </td>
                                                     <td className="px-2 py-1 text-right font-mono font-bold text-slate-900 text-xs">
-                                                        {item.cost > 0 ? `₹${item.cost.toLocaleString()}` : <span className="text-amber-600 font-normal text-[10px]">Unset</span>}
+                                                        {item.cost > 0 ? `₹${item.cost.toLocaleString('en-IN')}` : <span className="text-amber-600 font-normal text-[10px]">Unset</span>}
                                                     </td>
                                                     <td className="px-1.5 py-1 text-center">
                                                         <button
@@ -438,7 +438,7 @@ export default function DiagnosticOrderForm({ opVisitId, onSuccess, onCancel }: 
                                 <div className="flex items-center justify-between px-3 py-2 bg-slate-100 border-t border-slate-300 mt-auto">
                                     <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wider">Estimated Total</span>
                                     <span className="font-mono text-sm font-extrabold text-blue-900">
-                                        {estimatedTotal > 0 ? `₹${estimatedTotal.toLocaleString()}` : '₹0'}
+                                        {estimatedTotal > 0 ? `₹${estimatedTotal.toLocaleString('en-IN')}` : '₹0'}
                                     </span>
                                 </div>
                             </div>
@@ -468,7 +468,7 @@ export default function DiagnosticOrderForm({ opVisitId, onSuccess, onCancel }: 
                             <span>Send to Cashier</span>
                             {estimatedTotal > 0 && (
                                 <span className="bg-white/20 rounded px-1.5 py-0.2 text-[11px] font-mono font-bold">
-                                    ₹{estimatedTotal.toLocaleString()}
+                                    ₹{estimatedTotal.toLocaleString('en-IN')}
                                 </span>
                             )}
                             <ChevronRight size={14} />

@@ -118,7 +118,7 @@ export default function AMCHistoryModal({ isOpen, onClose, assetId, assetName }:
                                 </div>
                                 <div>
                                    <p className="text-xs text-slate-500">Cost</p>
-                                   <p className="text-sm font-semibold text-slate-700">₹{Number(prev.amcCost).toLocaleString()}</p>
+                                   <p className="text-sm font-semibold text-slate-700">₹{Number(prev.amcCost).toLocaleString('en-IN')}</p>
                                 </div>
                               </div>
                            </div>
@@ -146,7 +146,7 @@ export default function AMCHistoryModal({ isOpen, onClose, assetId, assetName }:
                              </div>
                              <div>
                                 <p className="text-xs text-slate-500">Cost</p>
-                                <p className="text-sm font-bold text-indigo-600">₹{Number(curr.amcCost).toLocaleString()}</p>
+                                <p className="text-sm font-bold text-indigo-600">₹{Number(curr.amcCost).toLocaleString('en-IN')}</p>
                              </div>
                            </div>
                         </div>

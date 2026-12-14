@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo, Suspense } from 'react';
+import { useState, useEffect, useMemo, useRef, Suspense } from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -241,7 +241,18 @@ function OPVisitsPageContent() {
   const userPriv = (currentUser?.privilege || currentUser?.role || '').toUpperCase();
   const isAdmin = userPriv === 'ADMIN' || String(currentUser?.role || '').toUpperCase() === 'ADMIN';
   const isReceptionist = userPriv === 'FRONT_DESK' || userPriv === 'RECEPTIONIST';
+  const isNurse = userPriv === 'NURSE' || String(currentUser?.role || '').toUpperCase() === 'NURSE';
+  const canShowInlineEditPencil = !isNurse && !isReceptionist;
   const isDoctor = !isAdmin && (userPriv === 'DOCTOR' || userPriv === 'CONSULTANT' || String(currentUser?.role || '').toUpperCase() === 'DOCTOR');
+  const loggedInDoctorId = currentUser?.doctorInfo?.id || currentUser?.employeeId || '';
+  const hasInitializedDoctorFilterRef = useRef(false);
+
+  useEffect(() => {
+    if (!hasInitializedDoctorFilterRef.current && isDoctor && loggedInDoctorId) {
+      hasInitializedDoctorFilterRef.current = true;
+      setFilters(prev => (prev.doctorId ? prev : { ...prev, doctorId: loggedInDoctorId }));
+    }
+  }, [isDoctor, loggedInDoctorId]);
   const canViewAppointmentsTab = !isDoctor && (isAdmin || isReceptionist || (currentUser ? hasModulePermission(currentUser, 'appointments', 'view') : false));
   const canManageOP = isAdmin || isReceptionist || (currentUser ? hasModulePermission(currentUser, 'op_management', 'view') : false);
   const isNurseOrClinical = !isReceptionist && canPerformNurseTriage(currentUser, userPriv);
@@ -368,12 +379,33 @@ function OPVisitsPageContent() {
     return () => controller.abort();
   }, [filters.date, filters.startDate, filters.endDate, filters.doctorId, filters.status, filters.station, debouncedSearch, dateFilterMode, pageSize, currentPage]);
 
-  const fetchVisits = async (searchQuery = filters.search, signal?: AbortSignal, forceFresh = false) => {
+  // Live auto-sync every 5s & on tab focus/visibility so cross-device entries (Desktop <-> Vercel) appear without manual refresh
+  useEffect(() => {
+    const pollController = new AbortController();
+    const syncFresh = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      fetchVisits(debouncedSearch, pollController.signal, true, true);
+    };
+    const interval = setInterval(syncFresh, 5000);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') syncFresh();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', syncFresh);
+    return () => {
+      pollController.abort();
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', syncFresh);
+    };
+  }, [filters.date, filters.startDate, filters.endDate, filters.doctorId, filters.status, filters.station, debouncedSearch, dateFilterMode, pageSize, currentPage]);
+
+  const fetchVisits = async (searchQuery = filters.search, signal?: AbortSignal, forceFresh = false, silent = false) => {
     const effectiveFilters = { ...filters, search: searchQuery };
     const cacheKey = `opVisits_${JSON.stringify({ ...effectiveFilters, dateFilterMode, pageSize, currentPage })}`;
     const hasCache = !forceFresh && !!hmsStore.get(cacheKey);
 
-    if (!hasCache) setLoading(true);
+    if (!hasCache && !silent) setLoading(true);
 
     try {
       const params: any = {
@@ -402,15 +434,17 @@ function OPVisitsPageContent() {
       if (result.success) {
         setVisits(result.data || []);
         hmsStore.set(cacheKey, result.data || [], 10000);
-      } else {
+      } else if (!silent) {
         toast.error('Failed to fetch visits');
       }
     } catch (error: any) {
       if (signal?.aborted) return;
       console.error('Error fetching visits:', error);
-      toast.error('Failed to fetch visits');
+      if (!silent) {
+        toast.error('Failed to fetch visits');
+      }
     } finally {
-      if (!signal?.aborted) {
+      if (!signal?.aborted && !silent) {
         setLoading(false);
       }
     }
@@ -458,14 +492,61 @@ function OPVisitsPageContent() {
     await fetchDoctors(visitDateStr);
   };
 
+  const getPaidConsultFee = (visit: any) => {
+    if (!visit) return 0;
+    const reqs = Array.isArray(visit.paymentRequests) ? visit.paymentRequests : [];
+    const paidReqs = reqs.filter((r: any) => (r.status || '').toUpperCase() === 'PAID');
+    let paid = 0;
+    if (paidReqs.length > 0) {
+      for (const r of paidReqs) {
+        const rt = (r.requestType || '').toUpperCase();
+        if (rt === 'CONSULTATION') paid += Math.max(0, Number(r.amount || 0) - Number(r.registrationFee || 0));
+        else if (rt === 'DOCTOR_CHANGE_EXTRA') paid += Number(r.amount || 0);
+        else if (rt === 'DOCTOR_CHANGE_REFUND') paid -= Number(r.amount || 0);
+      }
+      return Math.round(paid * 100) / 100;
+    }
+    const bills = Array.isArray(visit.bills) ? visit.bills : [];
+    for (const b of bills) {
+      if ((b.paymentStatus || '').toUpperCase() === 'PAID' && Array.isArray(b.items)) {
+        for (const it of b.items) {
+          const d = (it.description || '').toLowerCase();
+          if (d.includes('consultation') || d.includes('doctor change')) paid += Number(it.amount || 0);
+        }
+      }
+    }
+    if (paid > 0) return Math.round(paid * 100) / 100;
+    if (visit.status !== 'REGISTERED' || visit.currentStation !== 'BILLING') {
+      return Number(visit.doctor?.consultationFee || 0);
+    }
+    return 0;
+  };
+
   // Save a single inline-edited field
   const handleInlineSave = async (visitId: string, field: string, value: string) => {
     setUpdatingVisit(true);
     try {
       const payload: any = { [field]: value };
-      const result = await opVisitService.updateVisit(visitId, payload as any);
+      const result: any = await opVisitService.updateVisit(visitId, payload as any);
       if (result.success) {
-        toast.success('Updated successfully');
+        const adj = result.doctorChangeAdjustment;
+        if (adj) {
+          if (adj.balance > 0) {
+            toast.info(
+              `Doctor changed to ${adj.newDoctorName} (Token #${adj.newTokenNumber}). Patient needs to pay balance ₹${adj.balance.toFixed(2)} in OP Registration or Cashier.`,
+              { duration: 6000 }
+            );
+          } else if (adj.balance < 0) {
+            toast.info(
+              `Doctor changed to ${adj.newDoctorName} (Token #${adj.newTokenNumber}). Refund of ₹${Math.abs(adj.balance).toFixed(2)} due to patient (settle in OP Registration or Cashier).`,
+              { duration: 6000 }
+            );
+          } else {
+            toast.success(`Doctor changed to ${adj.newDoctorName} (Token #${adj.newTokenNumber}). No fee adjustment needed.`);
+          }
+        } else {
+          toast.success('Updated successfully');
+        }
         if (result.data) {
           setVisits(prev => prev.map(v => v.id === visitId ? { ...v, ...result.data } : v));
         } else {
@@ -490,7 +571,7 @@ function OPVisitsPageContent() {
 
     setUpdatingVisit(true);
     try {
-      const result = await opVisitService.updateVisit(editingVisit.id, {
+      const result: any = await opVisitService.updateVisit(editingVisit.id, {
         doctorId: editingVisit.doctorId,
         status: editingVisit.status,
         visitType: editingVisit.visitType,
@@ -502,9 +583,29 @@ function OPVisitsPageContent() {
       } as any);
 
       if (result.success) {
-        setNotification('Visit updated successfully');
-        setTimeout(() => setNotification(null), 4000);
-        toast.success('Visit details updated successfully');
+        const adj = result.doctorChangeAdjustment;
+        if (adj) {
+          if (adj.balance > 0) {
+            setNotification(`Doctor changed to ${adj.newDoctorName} (Token #${adj.newTokenNumber}) — Balance Due: ₹${adj.balance.toFixed(2)}`);
+            toast.info(
+              `Doctor changed to ${adj.newDoctorName} (Token #${adj.newTokenNumber}). Balance ₹${adj.balance.toFixed(2)} payable in OP Registration or Cashier.`,
+              { duration: 6000 }
+            );
+          } else if (adj.balance < 0) {
+            setNotification(`Doctor changed to ${adj.newDoctorName} (Token #${adj.newTokenNumber}) — Refund Due: ₹${Math.abs(adj.balance).toFixed(2)}`);
+            toast.info(
+              `Doctor changed to ${adj.newDoctorName} (Token #${adj.newTokenNumber}). Refund ₹${Math.abs(adj.balance).toFixed(2)} due to patient in OP Registration or Cashier.`,
+              { duration: 6000 }
+            );
+          } else {
+            setNotification(`Doctor changed to ${adj.newDoctorName} (Token #${adj.newTokenNumber})`);
+            toast.success(`Doctor changed to ${adj.newDoctorName} (Token #${adj.newTokenNumber}).`);
+          }
+        } else {
+          setNotification('Visit updated successfully');
+          toast.success('Visit details updated successfully');
+        }
+        setTimeout(() => setNotification(null), 5000);
         if (result.data) {
           setVisits(prev => prev.map(v => v.id === editingVisit.id ? { ...v, ...result.data } : v));
         } else {
@@ -546,9 +647,9 @@ function OPVisitsPageContent() {
     }
   };
 
-  // Filtered & Paginated records
+  // Filtered & Paginated records (give 1st preference to logged-in doctor's patients)
   const filteredVisits = useMemo(() => {
-    return visits.filter((v) => {
+    const list = visits.filter((v) => {
       if (filters.search) {
         const q = filters.search.toLowerCase();
         const pName = `${v.patient?.firstName || ''} ${v.patient?.lastName || ''}`.toLowerCase();
@@ -561,7 +662,16 @@ function OPVisitsPageContent() {
       }
       return true;
     });
-  }, [visits, filters.search]);
+
+    if (isDoctor && loggedInDoctorId) {
+      return [...list].sort((a, b) => {
+        const aMine = (a.doctorId || a.doctor?.id) === loggedInDoctorId ? 0 : 1;
+        const bMine = (b.doctorId || b.doctor?.id) === loggedInDoctorId ? 0 : 1;
+        return aMine - bMine;
+      });
+    }
+    return list;
+  }, [visits, filters.search, isDoctor, loggedInDoctorId]);
 
   const paginatedVisits = useMemo(() => {
     const start = (currentPage - 1) * pageSize;
@@ -682,7 +792,7 @@ function OPVisitsPageContent() {
           duration: m.duration || ''
         };
       }),
-      treatments: notesData.treatments || [],
+      treatments: notesData.advisedTreatments || notesData.treatments || [],
       treatmentNotes: v.postDiagnosticSummary || '',
       consultantName: v.doctor ? `${v.doctor.firstName} ${v.doctor.lastName || ''}`.trim() : ''
     };
@@ -745,23 +855,23 @@ function OPVisitsPageContent() {
       {/* ── Sub Navigation ── */}
       <div className="bg-[#f1f5f9] border-b border-slate-300 px-4 pt-1 flex items-center justify-between text-xs shrink-0">
         <div className="flex items-center gap-1">
-          {isMounted && canViewAppointmentsTab && (
-            <Link
-              href="/appointments"
-              className="px-4 py-1.5 text-slate-700 hover:text-slate-900 bg-transparent hover:bg-slate-200/50 font-medium transition-colors"
-            >
-              Appointments
-            </Link>
-          )}
-          <span className="px-4 py-1.5 border-t-2 border-[#ea580c] bg-white text-[#ea580c] border-x border-slate-300 -mb-[1px] font-semibold shadow-2xs">
-             OP Visits
-          </span>
           {isMounted && canRegisterOP && (
             <Link
               href="/op/register?returnUrl=/op/visits"
               className="px-4 py-1.5 text-slate-700 hover:text-slate-900 bg-transparent hover:bg-slate-200/50 font-medium transition-colors"
             >
               OP Registration
+            </Link>
+          )}
+          <span className="px-4 py-1.5 border-t-2 border-[#ea580c] bg-white text-[#ea580c] border-x border-slate-300 -mb-[1px] font-semibold shadow-2xs">
+             OP Visits
+          </span>
+          {isMounted && canViewAppointmentsTab && (
+            <Link
+              href="/appointments"
+              className="px-4 py-1.5 text-slate-700 hover:text-slate-900 bg-transparent hover:bg-slate-200/50 font-medium transition-colors"
+            >
+              Appointments
             </Link>
           )}
         </div>
@@ -781,7 +891,10 @@ function OPVisitsPageContent() {
                 className="px-3 py-1.5 bg-white border border-slate-300 text-xs text-slate-800 rounded min-w-[170px] font-medium focus:outline-none focus:border-teal-500"
               >
                 <option value="">Show All</option>
-                {doctors.map((d) => (
+                {(isDoctor && loggedInDoctorId
+                  ? [...doctors].sort((a, b) => (a.id === loggedInDoctorId ? -1 : b.id === loggedInDoctorId ? 1 : 0))
+                  : doctors
+                ).map((d) => (
                   <option key={d.id} value={d.id}>
                     Dr. {d.firstName} {d.lastName}
                   </option>
@@ -1179,24 +1292,26 @@ function OPVisitsPageContent() {
                         <td className="py-2.5 px-3 whitespace-nowrap">
                           <div className="font-semibold text-slate-800 flex items-center gap-1">
                             <span>Dr. {visit.doctor?.firstName} {visit.doctor?.lastName}</span>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (inlineEdit?.visitId === visit.id && inlineEdit?.field === 'doctorId') {
-                                  setInlineEdit(null);
-                                  return;
-                                }
-                                const visitDateStr = visit.visitDate ? format(new Date(visit.visitDate), 'yyyy-MM-dd') : filters.date;
-                                fetchDoctors(visitDateStr);
-                                const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-                                setInlineEdit({ visitId: visit.id, field: 'doctorId', value: visit.doctorId || '', top: rect.bottom + 6, left: Math.min(rect.left, window.innerWidth - 300) });
-                              }}
-                              className="inline-edit-trigger text-amber-600 hover:text-amber-800 hover:bg-amber-100 p-0.5 rounded cursor-pointer transition-colors"
-                              title="Edit Doctor"
-                            >
-                              <Pencil size={11} />
-                            </button>
+                            {canShowInlineEditPencil && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (inlineEdit?.visitId === visit.id && inlineEdit?.field === 'doctorId') {
+                                    setInlineEdit(null);
+                                    return;
+                                  }
+                                  const visitDateStr = visit.visitDate ? format(new Date(visit.visitDate), 'yyyy-MM-dd') : filters.date;
+                                  fetchDoctors(visitDateStr);
+                                  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                                  setInlineEdit({ visitId: visit.id, field: 'doctorId', value: visit.doctorId || '', top: rect.bottom + 6, left: Math.min(rect.left, window.innerWidth - 300) });
+                                }}
+                                className="inline-edit-trigger text-amber-600 hover:text-amber-800 hover:bg-amber-100 p-0.5 rounded cursor-pointer transition-colors"
+                                title="Edit Doctor"
+                              >
+                                <Pencil size={11} />
+                              </button>
+                            )}
                           </div>
                           <div className="text-[10px] text-slate-500">
                             {visit.doctor?.specialization || 'M.B.B.S'}
@@ -1210,22 +1325,24 @@ function OPVisitsPageContent() {
                           </div>
                           <div className="flex items-center gap-1">
                             <span>{visit.visitType || 'Consultation'}</span>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (inlineEdit?.visitId === visit.id && inlineEdit?.field === 'visitType') {
-                                  setInlineEdit(null);
-                                  return;
-                                }
-                                const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-                                setInlineEdit({ visitId: visit.id, field: 'visitType', value: visit.visitType || 'Appointment / Consultation', top: rect.bottom + 6, left: Math.min(rect.left, window.innerWidth - 270) });
-                              }}
-                              className="inline-edit-trigger text-amber-600 hover:text-amber-800 hover:bg-amber-100 p-0.5 rounded cursor-pointer transition-colors"
-                              title="Edit Visit Mode"
-                            >
-                              <Pencil size={11} />
-                            </button>
+                            {canShowInlineEditPencil && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (inlineEdit?.visitId === visit.id && inlineEdit?.field === 'visitType') {
+                                    setInlineEdit(null);
+                                    return;
+                                  }
+                                  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                                  setInlineEdit({ visitId: visit.id, field: 'visitType', value: visit.visitType || 'Appointment / Consultation', top: rect.bottom + 6, left: Math.min(rect.left, window.innerWidth - 270) });
+                                }}
+                                className="inline-edit-trigger text-amber-600 hover:text-amber-800 hover:bg-amber-100 p-0.5 rounded cursor-pointer transition-colors"
+                                title="Edit Visit Mode"
+                              >
+                                <Pencil size={11} />
+                              </button>
+                            )}
                           </div>
                         </td>
 
@@ -1340,18 +1457,25 @@ function OPVisitsPageContent() {
                               );
                             }
                             return (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setViewingBillVisit(visit);
-                                }}
-                                className="px-2.5 py-1.5 bg-[#581c87] hover:bg-[#4c1d95] text-white text-[11px] font-bold rounded inline-flex items-center justify-center gap-1.5 shadow-xs cursor-pointer mx-auto transition-colors"
-                                title="Click to view & print overall bill statement"
-                              >
-                                <span>💵 ₹{billSummary.paidAmount.toFixed(2)}</span>
-                                <Printer size={11} className="opacity-85" />
-                              </button>
+                              <div className="flex flex-col items-center gap-0.5">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setViewingBillVisit(visit);
+                                  }}
+                                  className="px-2.5 py-1.5 bg-[#581c87] hover:bg-[#4c1d95] text-white text-[11px] font-bold rounded inline-flex items-center justify-center gap-1.5 shadow-xs cursor-pointer mx-auto transition-colors"
+                                  title="Click to view & print overall bill statement"
+                                >
+                                  <span>💵 ₹{billSummary.paidAmount.toFixed(2)}</span>
+                                  <Printer size={11} className="opacity-85" />
+                                </button>
+                                {(billSummary.refundPendingAmount ?? 0) > 0 && (
+                                  <span className="text-[9.5px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
+                                    Refund Due ₹{(billSummary.refundPendingAmount ?? 0).toFixed(2)}
+                                  </span>
+                                )}
+                              </div>
                             );
                           })()}
                         </td>
@@ -1466,34 +1590,38 @@ function OPVisitsPageContent() {
                   <span>Patient 360 View</span>
                 </button>
               )}
-              <button
-                onClick={() => { setActiveActionMenuId(null); setActionMenuPos(null); setPrintingCaseSheetVisit(activeVisit); }}
-                className="w-full px-3 py-1.5 hover:bg-slate-100 flex items-center gap-2 text-slate-800"
-              >
-                <Printer size={13} className="text-red-700" />
-                <span>Print Case Sheet</span>
-              </button>
-              <button
-                onClick={() => { setActiveActionMenuId(null); setActionMenuPos(null); setPrintingOpBillVisit(activeVisit); }}
-                className="w-full px-3 py-1.5 hover:bg-teal-50 flex items-center gap-2 text-teal-800 font-bold"
-              >
-                <Printer size={13} className="text-teal-600" />
-                <span>Print OP Bill</span>
-              </button>
-              <button
-                onClick={() => { setActiveActionMenuId(null); setActionMenuPos(null); setPrintingVisit(activeVisit); }}
-                className="w-full px-3 py-1.5 hover:bg-slate-100 flex items-center gap-2 text-slate-800"
-              >
-                <Printer size={13} className="text-slate-600" />
-                <span>Print Token Slip</span>
-              </button>
-              <button
-                onClick={() => { setActiveActionMenuId(null); setActionMenuPos(null); setViewingBillVisit(activeVisit); }}
-                className="w-full px-3 py-1.5 hover:bg-slate-100 flex items-center gap-2 text-slate-800"
-              >
-                <FileText size={13} className="text-purple-600" />
-                <span>View Overall Bill</span>
-              </button>
+              {!isDoctor && (
+                <>
+                  <button
+                    onClick={() => { setActiveActionMenuId(null); setActionMenuPos(null); setPrintingCaseSheetVisit(activeVisit); }}
+                    className="w-full px-3 py-1.5 hover:bg-slate-100 flex items-center gap-2 text-slate-800"
+                  >
+                    <Printer size={13} className="text-red-700" />
+                    <span>Print Case Sheet</span>
+                  </button>
+                  <button
+                    onClick={() => { setActiveActionMenuId(null); setActionMenuPos(null); setPrintingOpBillVisit(activeVisit); }}
+                    className="w-full px-3 py-1.5 hover:bg-teal-50 flex items-center gap-2 text-teal-800 font-bold"
+                  >
+                    <Printer size={13} className="text-teal-600" />
+                    <span>Print OP Bill</span>
+                  </button>
+                  <button
+                    onClick={() => { setActiveActionMenuId(null); setActionMenuPos(null); setPrintingVisit(activeVisit); }}
+                    className="w-full px-3 py-1.5 hover:bg-slate-100 flex items-center gap-2 text-slate-800"
+                  >
+                    <Printer size={13} className="text-slate-600" />
+                    <span>Print Token Slip</span>
+                  </button>
+                  <button
+                    onClick={() => { setActiveActionMenuId(null); setActionMenuPos(null); setViewingBillVisit(activeVisit); }}
+                    className="w-full px-3 py-1.5 hover:bg-slate-100 flex items-center gap-2 text-slate-800"
+                  >
+                    <FileText size={13} className="text-purple-600" />
+                    <span>View Overall Bill</span>
+                  </button>
+                </>
+              )}
               <div className="border-t border-slate-100 my-1" />
               <button
                 onClick={() => { setActiveActionMenuId(null); setActionMenuPos(null); setVisitToDelete(activeVisit); }}
@@ -1518,7 +1646,8 @@ function OPVisitsPageContent() {
               const currentVisit = visits.find(v => v.id === inlineEdit.visitId);
               const currentDoc = currentVisit?.doctor;
               const selectedDoc = doctors.find(d => d.id === inlineEdit.value);
-              const oldFee = Number(currentDoc?.consultationFee || 500);
+              const paidFee = getPaidConsultFee(currentVisit);
+              const oldFee = paidFee > 0 ? paidFee : Number(currentDoc?.consultationFee || 500);
               const newFee = selectedDoc ? Number(selectedDoc.consultationFee || 500) : oldFee;
               const feeDiff = newFee - oldFee;
 
@@ -1693,7 +1822,8 @@ function OPVisitsPageContent() {
                         const currentDoc = editingVisit.doctor;
                         const selectedDoc = doctors.find(d => d.id === editingVisit.doctorId);
                         if (!selectedDoc || selectedDoc.id === currentDoc?.id) return null;
-                        const oldFee = Number(currentDoc?.consultationFee || 500);
+                        const paidFee = getPaidConsultFee(editingVisit);
+                        const oldFee = paidFee > 0 ? paidFee : Number(currentDoc?.consultationFee || 500);
                         const newFee = Number(selectedDoc.consultationFee || 500);
                         const feeDiff = newFee - oldFee;
                         return (

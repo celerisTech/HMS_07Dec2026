@@ -12,10 +12,11 @@ async function _hms_GET(
     const { admissionId } = params;
     const urlParams = request.nextUrl.searchParams;
     const queryPackageId = urlParams.get('surgeryPackageId');
-    const forceRefresh = urlParams.get('refresh') === 'true';
+    const billEndAtParam = urlParams.get('billEndAt');
+    const forceRefresh = urlParams.get('refresh') === 'true' || Boolean(billEndAtParam);
 
     // ⚡ Ultra-fast in-memory cache hit (< 3ms response)
-    if (!queryPackageId && !forceRefresh) {
+    if (!queryPackageId && !forceRefresh && !billEndAtParam) {
       const cached = ipServerCache.getBillingCalculation(admissionId);
       if (cached) {
         return NextResponse.json(cached);
@@ -204,14 +205,85 @@ async function _hms_GET(
       ward = wardsList[0];
     }
 
-    // Calculate stay duration
-    const endDate = admission.dischargeDate ? new Date(admission.dischargeDate) : new Date();
+    // Calculate stay duration (24h = 1 day, 1-hour grace period, >1h up to 12h = +0.5 day, >12h = +1 day)
+    const parsedBillEnd = billEndAtParam ? new Date(billEndAtParam) : null;
+    const endDate = (parsedBillEnd && !isNaN(parsedBillEnd.getTime()))
+      ? parsedBillEnd
+      : (admission.dischargeDate ? new Date(admission.dischargeDate) : new Date());
     const startDate = new Date(admission.admissionDate);
-    const days = Math.max(1, Math.ceil(
-      (endDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24)
-    ));
+    const totalHours = Math.max(0, (endDate.getTime() - startDate.getTime()) / (1000 * 60 * 60));
+    const fullDays = Math.floor(totalHours / 24);
+    const extraHours = totalHours - fullDays * 24;
+    let days = 1;
+    if (fullDays >= 1) {
+      if (extraHours <= 1) {
+        days = fullDays;
+      } else if (extraHours <= 12) {
+        days = fullDays + 0.5;
+      } else {
+        days = fullDays + 1;
+      }
+    }
     const roomRatePerDay = ward ? parseFloat(ward.dailyRoomCharge.toString()) : 0;
-    const standardRoomCharges = days * roomRatePerDay;
+    const standardRoomCharges = Math.round(days * roomRatePerDay * 100) / 100;
+
+    // Parse Ward-wise Nursing/BioMedical charges & Doctor Room Visiting Fee Master (always available for IP billing)
+    let wardChargesMap: Record<string, any> = {};
+    try {
+      if (Array.isArray(wardChargesRows) && wardChargesRows.length > 0 && wardChargesRows[0]?.settingValue) {
+        const raw = wardChargesRows[0].settingValue;
+        wardChargesMap = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      }
+    } catch {}
+    const wardExtraCharges = ward?.id ? (wardChargesMap[ward.id] || {}) : {};
+    const roomNursingRatePerDay = Number(wardExtraCharges.dailyNursingCharge || 0);
+    const roomBioMedicalRatePerDay = Number(wardExtraCharges.dailyBioMedicalCharge || 0);
+
+    let doctorFeeMaster: Record<string, any> = {};
+    try {
+      if (Array.isArray(doctorFeeMasterRows) && doctorFeeMasterRows.length > 0 && doctorFeeMasterRows[0]?.settingValue) {
+        const rawVal = doctorFeeMasterRows[0].settingValue;
+        doctorFeeMaster = typeof rawVal === 'string' ? JSON.parse(rawVal) : rawVal;
+      }
+    } catch {}
+
+    const resolveDoctorRoomVisitFee = (docId: string | null | undefined, fallbackFee: number): number => {
+      if (!docId || !doctorFeeMaster?.[docId]?.roomVisitingCharges) return fallbackFee;
+      const roomCharges: Record<string, any> = doctorFeeMaster[docId].roomVisitingCharges || {};
+      const candidates = [
+        ward?.id,
+        ward?.wardType,
+        ward?.wardName,
+        admission.roomNumber,
+      ]
+        .filter(Boolean)
+        .map((c: any) => String(c).trim().toLowerCase());
+
+      for (const [k, val] of Object.entries(roomCharges)) {
+        const numVal = Number(val);
+        if (!isNaN(numVal) && numVal > 0 && candidates.includes(k.trim().toLowerCase())) {
+          return numVal;
+        }
+      }
+      for (const [k, val] of Object.entries(roomCharges)) {
+        const numVal = Number(val);
+        const normKey = k.trim().toLowerCase().replace(/\s+ward$/i, '').trim();
+        if (!isNaN(numVal) && numVal > 0 && normKey && candidates.some(c => c.replace(/\s+ward$/i, '').trim() === normKey || c.includes(normKey) || normKey.includes(c))) {
+          return numVal;
+        }
+      }
+      return fallbackFee;
+    };
+
+    const doctorRoomFees: Record<string, number> = {};
+    if (Array.isArray(doctorsResult)) {
+      for (const d of doctorsResult as any[]) {
+        doctorRoomFees[d.id] = resolveDoctorRoomVisitFee(d.id, Number(d.consultationFee || 0));
+      }
+    }
+    const primaryDoctorRoomFee = admission.doctorId
+      ? (doctorRoomFees[admission.doctorId] ?? resolveDoctorRoomVisitFee(admission.doctorId, Number(admission.doctor?.consultationFee || 0)))
+      : 0;
 
     const standardProcedureCharges = procedures.reduce((sum, proc) => sum + (parseFloat(proc.cost?.toString() || '0')), 0);
     const totalConsumableCharges = consumables.reduce((sum, cons) => sum + parseFloat(cons.totalCost.toString()), 0);
@@ -222,6 +294,13 @@ async function _hms_GET(
 
     const resolvedMedications = await Promise.all(
       medications.map(async (med: any) => {
+        const isIvFluid =
+          med.frequency === 'IV_FLUID' ||
+          med.duration === 'IV Fluid' ||
+          String(med.notes || '').includes('[IV_FLUID]');
+        if (isIvFluid) {
+          return { ...med, resolvedCost: 0 };
+        }
         let medCost = parseFloat(med.cost?.toString() || '0');
         if (medCost <= 0 && med.medicineName) {
           try {
@@ -315,7 +394,7 @@ async function _hms_GET(
         }
       };
 
-      inclusionsList.push(`Predefined Agreed Surgery Package: ₹${pkgPrice.toLocaleString()}`);
+      inclusionsList.push(`Predefined Agreed Surgery Package: ₹${pkgPrice.toLocaleString('en-IN')}`);
       inclusionsList.push(`Operating Theatre (OT) & Lead Surgeon / Anesthesia Fees`);
 
       // 2. Room Stay Allowance & Category Upgrade / Extra Days
@@ -349,7 +428,7 @@ async function _hms_GET(
 
       // 2a. Room Stay Package Allowance (INCLUDED in Package)
       breakdown.roomCharges = {
-        description: `Package Included Stay: ${coveredDays} of ${includedDays} day${includedDays !== 1 ? 's' : ''} allowance (${surgeryPackage.includedRoomType || 'GENERAL'} Ward @ ₹${includedWardRate.toLocaleString()}/day)`,
+        description: `Package Included Stay: ${coveredDays} of ${includedDays} day${includedDays !== 1 ? 's' : ''} allowance (${surgeryPackage.includedRoomType || 'GENERAL'} Ward @ ₹${includedWardRate.toLocaleString('en-IN')}/day)`,
         quantity: coveredDays,
         unitPrice: includedWardRate,
         amount: 0,
@@ -357,17 +436,17 @@ async function _hms_GET(
         allowanceCovered: includedRoomAllowance,
         isIncluded: true
       };
-      inclusionsList.push(`Room Stay: ${coveredDays} day(s) allowance @ ₹${includedWardRate.toLocaleString()}/day covered in package (${surgeryPackage.includedRoomType || 'GENERAL'})`);
+      inclusionsList.push(`Room Stay: ${coveredDays} day(s) allowance @ ₹${includedWardRate.toLocaleString('en-IN')}/day covered in package (${surgeryPackage.includedRoomType || 'GENERAL'})`);
 
       // 2b. Room Upgrade / Extra Stay (EXCLUDED / EXTRA CHARGE)
       if (totalExtraRoomCharges > 0) {
         let desc = '';
         if (upgradeCharges > 0 && extraStayDays > 0) {
-          desc = `Room Upgrade: ${ward?.wardName || 'Deluxe'} (₹${roomRatePerDay.toLocaleString()}/day − ₹${includedWardRate.toLocaleString()}/day allowance = ₹${upgradePerDay.toLocaleString()}/day × ${coveredDays}d) + ${extraStayDays} extra day(s) @ ₹${roomRatePerDay.toLocaleString()}/day`;
+          desc = `Room Upgrade: ${ward?.wardName || 'Deluxe'} (₹${roomRatePerDay.toLocaleString('en-IN')}/day − ₹${includedWardRate.toLocaleString('en-IN')}/day allowance = ₹${upgradePerDay.toLocaleString('en-IN')}/day × ${coveredDays}d) + ${extraStayDays} extra day(s) @ ₹${roomRatePerDay.toLocaleString('en-IN')}/day`;
         } else if (upgradeCharges > 0) {
-          desc = `Room Upgrade: ${ward?.wardName || 'Deluxe'} (₹${roomRatePerDay.toLocaleString()}/day) − Package Allowance (₹${includedWardRate.toLocaleString()}/day) = ₹${upgradePerDay.toLocaleString()}/day × ${coveredDays} day${coveredDays !== 1 ? 's' : ''}`;
+          desc = `Room Upgrade: ${ward?.wardName || 'Deluxe'} (₹${roomRatePerDay.toLocaleString('en-IN')}/day) − Package Allowance (₹${includedWardRate.toLocaleString('en-IN')}/day) = ₹${upgradePerDay.toLocaleString('en-IN')}/day × ${coveredDays} day${coveredDays !== 1 ? 's' : ''}`;
         } else {
-          desc = `Extra Room Stay: ${extraStayDays} extra day(s) beyond package allowance @ ₹${roomRatePerDay.toLocaleString()}/day`;
+          desc = `Extra Room Stay: ${extraStayDays} extra day(s) beyond package allowance @ ₹${roomRatePerDay.toLocaleString('en-IN')}/day`;
         }
 
         breakdown.roomUpgrade = {
@@ -382,7 +461,7 @@ async function _hms_GET(
           isIncluded: false,
           isExtra: true
         };
-        exclusionsAndExtras.push(`Room Upgrade / Extra Charges: ₹${totalExtraRoomCharges.toLocaleString()}`);
+        exclusionsAndExtras.push(`Room Upgrade / Extra Charges: ₹${totalExtraRoomCharges.toLocaleString('en-IN')}`);
       }
 
       // 3. Treatment & Procedures (Covered in Package - only if recorded)
@@ -404,14 +483,14 @@ async function _hms_GET(
           const extraMeds = Math.max(0, totalMedicationCharges - medsLimit);
           if (extraMeds === 0) {
             breakdown.medications = {
-              description: `Routine Medications (${medications.length} items prescribed - Fully covered under ₹${medsLimit.toLocaleString()} allowance)`,
+              description: `Routine Medications (${medications.length} items prescribed - Fully covered under ₹${medsLimit.toLocaleString('en-IN')} allowance)`,
               quantity: medications.length,
               unitPrice: 0,
               amount: 0,
               originalAmount: totalMedicationCharges,
               isIncluded: true
             };
-            inclusionsList.push(`Medications: Routine medications up to ₹${medsLimit.toLocaleString()} covered in package`);
+            inclusionsList.push(`Medications: Routine medications up to ₹${medsLimit.toLocaleString('en-IN')} covered in package`);
           } else {
             breakdown.medications = {
               description: `Extra Medications (Total ₹${totalMedicationCharges.toFixed(0)} - ₹${medsLimit.toFixed(0)} package allowance)`,
@@ -423,8 +502,8 @@ async function _hms_GET(
               coveredAmount: medsLimit,
               extraAmount: extraMeds
             };
-            inclusionsList.push(`Medications: Covered up to package allowance ₹${medsLimit.toLocaleString()}`);
-            exclusionsAndExtras.push(`Extra Medications above allowance: ₹${extraMeds.toLocaleString()}`);
+            inclusionsList.push(`Medications: Covered up to package allowance ₹${medsLimit.toLocaleString('en-IN')}`);
+            exclusionsAndExtras.push(`Extra Medications above allowance: ₹${extraMeds.toLocaleString('en-IN')}`);
           }
         } else {
           breakdown.medications = {
@@ -445,14 +524,14 @@ async function _hms_GET(
           const extraConsumables = Math.max(0, totalConsumableCharges - consLimit);
           if (extraConsumables === 0) {
             breakdown.consumables = {
-              description: `OT Consumables (${consumables.length} items - Fully covered under ₹${consLimit.toLocaleString()} allowance)`,
+              description: `OT Consumables (${consumables.length} items - Fully covered under ₹${consLimit.toLocaleString('en-IN')} allowance)`,
               quantity: consumables.reduce((sum, c) => sum + c.quantity, 0),
               unitPrice: 0,
               amount: 0,
               originalAmount: totalConsumableCharges,
               isIncluded: true
             };
-            inclusionsList.push(`Consumables: Standard consumables up to ₹${consLimit.toLocaleString()} covered in package`);
+            inclusionsList.push(`Consumables: Standard consumables up to ₹${consLimit.toLocaleString('en-IN')} covered in package`);
           } else {
             breakdown.consumables = {
               description: `Extra Consumables (Total ₹${totalConsumableCharges.toFixed(0)} - ₹${consLimit.toFixed(0)} package allowance)`,
@@ -464,8 +543,8 @@ async function _hms_GET(
               coveredAmount: consLimit,
               extraAmount: extraConsumables
             };
-            inclusionsList.push(`Consumables: Covered up to package allowance ₹${consLimit.toLocaleString()}`);
-            exclusionsAndExtras.push(`Extra Consumables above allowance: ₹${extraConsumables.toLocaleString()}`);
+            inclusionsList.push(`Consumables: Covered up to package allowance ₹${consLimit.toLocaleString('en-IN')}`);
+            exclusionsAndExtras.push(`Extra Consumables above allowance: ₹${extraConsumables.toLocaleString('en-IN')}`);
           }
         } else {
           breakdown.consumables = {
@@ -578,7 +657,7 @@ async function _hms_GET(
           extraItems: extraDiagItems
         };
         if (extraDiagCharges > 0) {
-          exclusionsAndExtras.push(`Extra Diagnostics not in package (${extraTestNames}): ₹${extraDiagCharges.toLocaleString()}`);
+          exclusionsAndExtras.push(`Extra Diagnostics not in package (${extraTestNames}): ₹${extraDiagCharges.toLocaleString('en-IN')}`);
         }
       }
 
@@ -601,16 +680,8 @@ async function _hms_GET(
       };
 
       // Ward-wise Nursing & Bio Medical Charges
-      let wardChargesMap: Record<string, any> = {};
-      try {
-        if (Array.isArray(wardChargesRows) && wardChargesRows.length > 0 && wardChargesRows[0]?.settingValue) {
-          const raw = wardChargesRows[0].settingValue;
-          wardChargesMap = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        }
-      } catch {}
-      const wardExtraCharges = ward?.id ? (wardChargesMap[ward.id] || {}) : {};
-      const nursingRatePerDay = Number(wardExtraCharges.dailyNursingCharge || 0);
-      const bioMedicalRatePerDay = Number(wardExtraCharges.dailyBioMedicalCharge || 0);
+      const nursingRatePerDay = roomNursingRatePerDay;
+      const bioMedicalRatePerDay = roomBioMedicalRatePerDay;
 
       if (nursingRatePerDay > 0) {
         breakdown.nursingCharges = {
@@ -749,43 +820,7 @@ async function _hms_GET(
         doctorByName.set(normalizeDocName(fullName), entry);
       });
 
-      let doctorFeeMaster: Record<string, any> = {};
-      try {
-        if (Array.isArray(doctorFeeMasterRows) && doctorFeeMasterRows.length > 0 && doctorFeeMasterRows[0]?.settingValue) {
-          const rawVal = doctorFeeMasterRows[0].settingValue;
-          doctorFeeMaster = typeof rawVal === 'string' ? JSON.parse(rawVal) : rawVal;
-        }
-      } catch {}
-
-      const resolveDoctorRoomVisitFee = (docId: string | null | undefined, fallbackFee: number): number => {
-        if (!docId || !doctorFeeMaster?.[docId]?.roomVisitingCharges) return fallbackFee;
-        const roomCharges: Record<string, any> = doctorFeeMaster[docId].roomVisitingCharges || {};
-        const candidates = [
-          ward?.id,
-          ward?.wardType,
-          ward?.wardName,
-          admission.roomNumber,
-        ]
-          .filter(Boolean)
-          .map((c: any) => String(c).trim().toLowerCase());
-
-        // Exact key match first
-        for (const [k, val] of Object.entries(roomCharges)) {
-          const numVal = Number(val);
-          if (!isNaN(numVal) && numVal > 0 && candidates.includes(k.trim().toLowerCase())) {
-            return numVal;
-          }
-        }
-        // Partial match fallback (e.g., "General Ward" vs "GENERAL")
-        for (const [k, val] of Object.entries(roomCharges)) {
-          const numVal = Number(val);
-          const normKey = k.trim().toLowerCase().replace(/\s+ward$/i, '').trim();
-          if (!isNaN(numVal) && numVal > 0 && normKey && candidates.some(c => c.replace(/\s+ward$/i, '').trim() === normKey || c.includes(normKey) || normKey.includes(c))) {
-            return numVal;
-          }
-        }
-        return fallbackFee;
-      };
+      // Uses outer doctorFeeMaster and resolveDoctorRoomVisitFee
 
       const visitItems = consultantVisitsRaw.map((v: any) => {
         const matched =
@@ -971,7 +1006,15 @@ async function _hms_GET(
             name: ward.wardName,
             type: ward.wardType,
             dailyCharge: ward.dailyRoomCharge
-          } : null
+          } : null,
+          roomRates: {
+            days,
+            roomRatePerDay,
+            nursingRatePerDay: roomNursingRatePerDay,
+            bioMedicalRatePerDay: roomBioMedicalRatePerDay,
+            primaryDoctorRoomFee,
+            doctorRoomFees
+          }
         },
         hasSurgeryPackage: !!surgeryPackage,
         surgeryPackage: surgeryPackage ? {

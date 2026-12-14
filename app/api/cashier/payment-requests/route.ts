@@ -3,6 +3,8 @@ import { NextRequest, NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 import { prisma } from '@/lib/prisma';
 import { generatePaymentRequestNumber } from '@/lib/utils/cashier';
+import { getServerHospitalTimezone } from '@/lib/services/hospital-time.service';
+import { getHospitalDayRange, parseHospitalDate } from '@/lib/utils/time';
 
 async function _hms_GET(request: NextRequest) {
     try {
@@ -52,26 +54,20 @@ async function _hms_GET(request: NextRequest) {
             where.patientId = patientId;
         }
 
+        const hospitalTz = await getServerHospitalTimezone();
         if (exactDate) {
-            const startOfDay = new Date(exactDate);
-            startOfDay.setHours(0, 0, 0, 0);
-            const endOfDay = new Date(exactDate);
-            endOfDay.setHours(23, 59, 59, 999);
+            const range = getHospitalDayRange(exactDate, hospitalTz);
             where.createdAt = {
-                gte: startOfDay,
-                lte: endOfDay
+                gte: range.start,
+                lte: range.end
             };
         } else if (startDate || endDate) {
             where.createdAt = {};
             if (startDate) {
-                const start = new Date(startDate);
-                start.setHours(0, 0, 0, 0);
-                where.createdAt.gte = start;
+                where.createdAt.gte = parseHospitalDate(startDate, hospitalTz)!;
             }
             if (endDate) {
-                const end = new Date(endDate);
-                end.setHours(23, 59, 59, 999);
-                where.createdAt.lte = end;
+                where.createdAt.lte = getHospitalDayRange(endDate, hospitalTz).end;
             }
         }
 
@@ -114,22 +110,15 @@ async function _hms_GET(request: NextRequest) {
 
             // Apply same date filters to assets
             if (exactDate) {
-                const startOfDay = new Date(exactDate);
-                startOfDay.setHours(0, 0, 0, 0);
-                const endOfDay = new Date(exactDate);
-                endOfDay.setHours(23, 59, 59, 999);
-                assetWhere.createdAt = { gte: startOfDay, lte: endOfDay };
+                const range = getHospitalDayRange(exactDate, hospitalTz);
+                assetWhere.createdAt = { gte: range.start, lte: range.end };
             } else if (startDate || endDate) {
                 assetWhere.createdAt = {};
                 if (startDate) {
-                    const start = new Date(startDate);
-                    start.setHours(0, 0, 0, 0);
-                    assetWhere.createdAt.gte = start;
+                    assetWhere.createdAt.gte = parseHospitalDate(startDate, hospitalTz)!;
                 }
                 if (endDate) {
-                    const end = new Date(endDate);
-                    end.setHours(23, 59, 59, 999);
-                    assetWhere.createdAt.lte = end;
+                    assetWhere.createdAt.lte = getHospitalDayRange(endDate, hospitalTz).end;
                 }
             }
 
@@ -243,19 +232,16 @@ async function _hms_POST(request: NextRequest) {
             if (opVisitData) {
                 try {
                     const visitData = JSON.parse(opVisitData);
+                    const hospitalTz = await getServerHospitalTimezone();
 
-                    let startOfDay: Date;
-                    let endOfDay: Date;
-                    if (visitData.visitDate && typeof visitData.visitDate === 'string' && visitData.visitDate.includes('-')) {
-                        const [y, m, d] = visitData.visitDate.split('-').map(Number);
-                        startOfDay = new Date(y, m - 1, d, 0, 0, 0, 0);
-                        endOfDay = new Date(y, m - 1, d + 1, 0, 0, 0, 0);
-                    } else {
-                        startOfDay = new Date();
-                        startOfDay.setHours(0, 0, 0, 0);
-                        endOfDay = new Date(startOfDay);
-                        endOfDay.setDate(endOfDay.getDate() + 1);
-                    }
+                    const range = getHospitalDayRange(
+                        visitData.visitDate && typeof visitData.visitDate === 'string' && visitData.visitDate.includes('-')
+                            ? visitData.visitDate
+                            : new Date(),
+                        hospitalTz
+                    );
+                    const startOfDay = range.start;
+                    const endOfDay = range.nextDay;
 
                     for (let attempt = 0; attempt < 3; attempt++) {
                         try {

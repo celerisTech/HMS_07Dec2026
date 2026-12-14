@@ -23,6 +23,7 @@ export interface IPBillReportLine {
 export interface IPBillReportProps {
     isOpen: boolean;
     onClose: () => void;
+    reportTitle?: string;
     patient: {
         ipNo?: string;
         patName: string;
@@ -92,6 +93,7 @@ const ROWS_PER_PAGE = 26;
 export default function IPBillReportModal({
     isOpen,
     onClose,
+    reportTitle = 'IN PATIENT BILL',
     patient,
     items,
     summary,
@@ -202,7 +204,7 @@ export default function IPBillReportModal({
                         <div class="en">SARASHWADHY HOSPITAL</div>
                         <div class="addr">29, Rangasamuthiram Lane No.1, Opp. to Panchayat Union Office, Sathyamangalam-638 402, Erode Dt.</div>
                     </div>` : ''}
-                    <div class="banner">IN PATIENT BILL</div>
+                    <div class="banner">${escapeHtml(reportTitle)}</div>
                     <div class="meta-grid">
                         <div class="meta-left">
                             <div class="meta-row"><span class="meta-lbl">IP No</span><span class="meta-val">${escapeHtml(patient.ipNo || '—')}</span></div>
@@ -258,7 +260,7 @@ export default function IPBillReportModal({
 <html>
 <head>
 <meta charset="utf-8" />
-<title>IN PATIENT BILL - ${escapeHtml(patient.billNo || patient.patName)}</title>
+<title>${escapeHtml(reportTitle)} - ${escapeHtml(patient.billNo || patient.patName)}</title>
 <style>
   @page { size: A4 portrait; margin: 0; }
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
@@ -340,7 +342,7 @@ export default function IPBillReportModal({
                 {/* Modal Toolbar */}
                 <div className="px-4 py-2.5 bg-slate-900 text-white flex items-center justify-between shrink-0">
                     <div className="flex items-center gap-3 flex-wrap">
-                        <span className="text-sm font-bold tracking-wide">IN PATIENT BILL — Report Preview ({totalPages} {totalPages === 1 ? 'Page' : 'Pages'})</span>
+                        <span className="text-sm font-bold tracking-wide">{reportTitle} — Report Preview ({totalPages} {totalPages === 1 ? 'Page' : 'Pages'})</span>
                         <label className="flex items-center gap-1.5 text-xs text-teal-300 font-semibold cursor-pointer select-none bg-slate-800 px-2 py-1 rounded border border-slate-700">
                             <input
                                 type="checkbox"
@@ -388,7 +390,7 @@ export default function IPBillReportModal({
                                     )}
 
                                     <div className="bg-slate-300 text-center font-extrabold text-xs py-1 border-b border-slate-700 tracking-wider uppercase">
-                                        IN PATIENT BILL
+                                        {reportTitle}
                                     </div>
 
                                     <div className="grid grid-cols-12 border-b border-slate-700">

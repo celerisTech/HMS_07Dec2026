@@ -28,8 +28,21 @@ export default function PatientSearch({ onSelectAction, selectedPatient }: Patie
     const [patients, setPatients] = useState<Patient[]>([]);
     const [loading, setLoading] = useState(false);
     const [showResults, setShowResults] = useState(false);
+    const [activeIndex, setActiveIndex] = useState(-1);
     const [showQuickRegModal, setShowQuickRegModal] = useState(false);
     const searchRef = useRef<HTMLDivElement>(null);
+    const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+    useEffect(() => {
+        setActiveIndex(-1);
+        itemRefs.current = [];
+    }, [patients]);
+
+    useEffect(() => {
+        if (activeIndex >= 0 && itemRefs.current[activeIndex]) {
+            itemRefs.current[activeIndex]?.scrollIntoView({ block: 'nearest' });
+        }
+    }, [activeIndex]);
 
     useEffect(() => {
         const handleClickOutside = (event: MouseEvent) => {
@@ -124,6 +137,7 @@ export default function PatientSearch({ onSelectAction, selectedPatient }: Patie
         setSearch(`${patient.firstName} ${patient.lastName} (${patient.patientId})`);
         setPatients([]);
         setShowResults(false);
+        setActiveIndex(-1);
     };
 
     const handleClear = () => {
@@ -131,8 +145,41 @@ export default function PatientSearch({ onSelectAction, selectedPatient }: Patie
         setDebouncedQuery('');
         setPatients([]);
         setShowResults(false);
+        setActiveIndex(-1);
         setLoading(false);
         onSelectAction(null as any);
+    };
+
+    const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+        if (!showResults || patients.length === 0) {
+            if (e.key === 'Escape') {
+                setShowResults(false);
+                setActiveIndex(-1);
+            } else if (e.key === 'ArrowDown' && patients.length > 0) {
+                e.preventDefault();
+                setShowResults(true);
+                setActiveIndex(0);
+            }
+            return;
+        }
+
+        if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            setActiveIndex((prev) => (prev < patients.length - 1 ? prev + 1 : 0));
+        } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            setActiveIndex((prev) => (prev > 0 ? prev - 1 : patients.length - 1));
+        } else if (e.key === 'Enter') {
+            e.preventDefault();
+            const targetIndex = activeIndex >= 0 ? activeIndex : 0;
+            if (patients[targetIndex]) {
+                handleSelectPatient(patients[targetIndex]);
+            }
+        } else if (e.key === 'Escape') {
+            e.preventDefault();
+            setShowResults(false);
+            setActiveIndex(-1);
+        }
     };
 
     const handlePatientCreated = (patient: Patient) => {
@@ -160,6 +207,7 @@ export default function PatientSearch({ onSelectAction, selectedPatient }: Patie
                     type="text"
                     value={search}
                     onChange={handleInputChange}
+                    onKeyDown={handleKeyDown}
                     onFocus={() => {
                         if (!selectedPatient && search.trim().length > 0 && patients.length > 0) {
                             setShowResults(true);
@@ -179,31 +227,43 @@ export default function PatientSearch({ onSelectAction, selectedPatient }: Patie
                 )}
                 {loading && (
                     <div className="absolute right-8 top-1/2 -translate-y-1/2">
-                        <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-blue-600"></div>
+                        <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-teal-600"></div>
                     </div>
                 )}
             </div>
 
             {showResults && patients.length > 0 && (
-                <div className="absolute z-30 w-full mt-1.5 bg-slate-100 rounded border border-slate-300 shadow-xl max-h-52 overflow-y-auto divide-y divide-slate-200">
-                    {patients.map((patient) => (
+                <div className="absolute z-30 w-full mt-1 bg-white rounded border border-slate-200 shadow-lg max-h-56 overflow-y-auto divide-y divide-slate-100">
+                    {patients.map((patient, idx) => (
                         <button
                             key={patient.id}
+                            ref={(el) => {
+                                itemRefs.current[idx] = el;
+                            }}
                             type="button"
+                            onMouseEnter={() => setActiveIndex(idx)}
                             onClick={() => handleSelectPatient(patient)}
-                            className="w-full px-3.5 py-2.5 text-left hover:bg-slate-200 transition-colors cursor-pointer"
+                            className={`w-full px-3 py-2 text-left transition-colors cursor-pointer ${
+                                idx === activeIndex
+                                    ? 'bg-teal-50 border-l-2 border-l-teal-600'
+                                    : 'bg-white hover:bg-slate-50'
+                            }`}
                         >
-                            <div className="flex justify-between items-center">
-                                <div>
-                                    <p className="font-bold text-sm text-slate-900">
+                            <div className="flex justify-between items-center gap-2">
+                                <div className="min-w-0">
+                                    <p className={`font-semibold text-xs truncate ${idx === activeIndex ? 'text-teal-900' : 'text-slate-800'}`}>
                                         {patient.firstName} {patient.lastName}
                                     </p>
-                                    <p className="text-xs text-slate-600">
-                                        ID: <span className="font-bold text-blue-700">{patient.patientId}</span> • {patient.phone}
+                                    <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                                        ID: <span className="font-semibold text-teal-700">{patient.patientId}</span> • {patient.phone}
                                     </p>
                                 </div>
                                 {patient.gender && (
-                                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600 bg-slate-200 px-2 py-0.5 rounded">
+                                    <span className={`shrink-0 text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded border ${
+                                        idx === activeIndex
+                                            ? 'bg-teal-100/70 text-teal-800 border-teal-200'
+                                            : 'bg-slate-100 text-slate-600 border-slate-200'
+                                    }`}>
                                         {patient.gender} {patient.age ? `• ${patient.age}y` : ''}
                                     </span>
                                 )}
@@ -214,12 +274,12 @@ export default function PatientSearch({ onSelectAction, selectedPatient }: Patie
             )}
 
             {showResults && !loading && search.trim().length > 0 && patients.length === 0 && (
-                <div className="absolute z-30 w-full mt-1 bg-slate-100 rounded border border-slate-300 shadow-xl p-3 text-center">
+                <div className="absolute z-30 w-full mt-1 bg-white rounded border border-slate-200 shadow-lg p-3 text-center">
                     <p className="text-xs text-slate-500 mb-2">No patients found {search ? `matching "${search}"` : ''}</p>
                     <button
                         type="button"
                         onClick={() => setShowQuickRegModal(true)}
-                        className="w-full py-1.5 bg-blue-600 text-white rounded text-xs font-bold hover:bg-blue-700 transition-colors flex items-center justify-center gap-1 cursor-pointer"
+                        className="w-full py-1.5 bg-teal-600 text-white rounded text-xs font-semibold hover:bg-teal-700 transition-colors flex items-center justify-center gap-1 cursor-pointer"
                     >
                         <span>+</span> Quick Add New Patient
                     </button>

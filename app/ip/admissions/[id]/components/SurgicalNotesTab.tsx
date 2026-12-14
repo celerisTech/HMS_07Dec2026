@@ -664,7 +664,7 @@ export default function SurgicalNotesTab({
                       <span className={`text-[9.5px] font-mono px-1 py-0.2 rounded ${
                         isChosen ? 'bg-teal-900 text-teal-100' : 'bg-slate-100 text-slate-600'
                       }`}>
-                        ₹{Number(pkg.packagePrice).toLocaleString()}
+                        ₹{Number(pkg.packagePrice).toLocaleString('en-IN')}
                       </span>
                     </button>
                   );

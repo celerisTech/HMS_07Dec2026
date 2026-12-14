@@ -3,6 +3,8 @@ import { NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 import prisma from '@/lib/prisma';
 import { ipServerCache } from '@/lib/services/ip-cache.service';
+import { getServerHospitalTimezone } from '@/lib/services/hospital-time.service';
+import { getHospitalDayRange } from '@/lib/utils/time';
 
 async function _hms_GET(request: Request, { params }: { params: { id: string } }) {
     try {
@@ -14,8 +16,8 @@ async function _hms_GET(request: Request, { params }: { params: { id: string } }
             if (cached) return NextResponse.json(cached);
         }
 
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
+        const hospitalTz = await getServerHospitalTimezone();
+        const today = getHospitalDayRange(new Date(), hospitalTz).start;
 
         const medications = await prisma.iPMedication.findMany({
             where: { admissionId: params.id },
@@ -167,7 +169,7 @@ async function _hms_POST(request: Request, { params }: { params: { id: string } 
                 endDate: endDate ? new Date(endDate) : null,
                 prescribedBy: prescribedBy || (admission.doctor ? `Dr. ${admission.doctor.firstName} ${admission.doctor.lastName}` : null),
                 notes: combinedNotes,
-                cost: calculatedCost
+                cost: (frequency === 'IV_FLUID' || duration === 'IV Fluid' || String(notes || '').includes('[IV_FLUID]')) ? null : calculatedCost
             }
         });
 

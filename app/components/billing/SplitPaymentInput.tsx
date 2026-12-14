@@ -263,7 +263,7 @@ export default function SplitPaymentInput({
                   key={split.id || i}
                   style={{ width: `${pct}%` }}
                   className={`${meta.barColor} h-full transition-all duration-300 relative group`}
-                  title={`${meta.label}: ₹${rowAmt.toLocaleString()} (${pct.toFixed(1)}%)`}
+                  title={`${meta.label}: ₹${rowAmt.toLocaleString('en-IN')} (${pct.toFixed(1)}%)`}
                 />
               );
             })}
@@ -271,7 +271,7 @@ export default function SplitPaymentInput({
               <div
                 style={{ width: `${(remainingAmount / totalAmount) * 100}%` }}
                 className="bg-amber-100 h-full border-l border-dashed border-amber-300"
-                title={`Unallocated: ₹${remainingAmount.toLocaleString()}`}
+                title={`Unallocated: ₹${remainingAmount.toLocaleString('en-IN')}`}
               />
             )}
           </div>
@@ -333,7 +333,7 @@ export default function SplitPaymentInput({
                         <optgroup label={isCash ? '💵 Cash Ledgers' : '🏛️ Bank Ledgers'}>
                           {(isCash ? cashLedgers : bankLedgers).map(l => (
                             <option key={l.id} value={l.id}>
-                              {l.ledger_name} (₹{Number(l.current_balance || 0).toLocaleString()})
+                              {l.ledger_name} (₹{Number(l.current_balance || 0).toLocaleString('en-IN')})
                             </option>
                           ))}
                         </optgroup>
@@ -341,7 +341,7 @@ export default function SplitPaymentInput({
                         <optgroup label={isCash ? '🏛️ Bank Ledgers' : '💵 Cash Ledgers'}>
                           {(isCash ? bankLedgers : cashLedgers).map(l => (
                             <option key={l.id} value={l.id}>
-                              {l.ledger_name} (₹{Number(l.current_balance || 0).toLocaleString()})
+                              {l.ledger_name} (₹{Number(l.current_balance || 0).toLocaleString('en-IN')})
                             </option>
                           ))}
                         </optgroup>

@@ -309,7 +309,7 @@ export default function DiagnosticsTab({
                                             </div>
                                             <div className="flex items-center gap-2">
                                                 <span className={`text-xs font-black ${item.cost > 0 ? 'text-slate-900' : 'text-amber-500'}`}>
-                                                    {item.cost > 0 ? `₹${item.cost.toLocaleString()}` : 'No price set'}
+                                                    {item.cost > 0 ? `₹${item.cost.toLocaleString('en-IN')}` : 'No price set'}
                                                 </span>
                                                 <button
                                                     type="button"
@@ -325,7 +325,7 @@ export default function DiagnosticsTab({
                                 <div className="flex items-center justify-between pt-2 border-t border-slate-200">
                                     <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Estimated Total</p>
                                     <p className={`text-base font-black ${estimatedTotal > 0 ? 'text-slate-900' : 'text-amber-500'}`}>
-                                        {estimatedTotal > 0 ? `₹${estimatedTotal.toLocaleString()}` : '—'}
+                                        {estimatedTotal > 0 ? `₹${estimatedTotal.toLocaleString('en-IN')}` : '—'}
                                     </p>
                                 </div>
                             </div>
@@ -409,7 +409,7 @@ export default function DiagnosticsTab({
                                         <span>Place Diagnostic Order</span>
                                         {estimatedTotal > 0 && (
                                             <span className="bg-white/20 rounded-lg px-2 py-0.5 text-xs font-black">
-                                                ₹{estimatedTotal.toLocaleString()}
+                                                ₹{estimatedTotal.toLocaleString('en-IN')}
                                             </span>
                                         )}
                                         <ChevronRight size={18} />
@@ -516,7 +516,7 @@ export default function DiagnosticsTab({
                                     <div className="text-right">
                                         <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider block">Estimated Total</span>
                                         <span className="text-xs font-bold text-slate-900 font-mono">
-                                            ₹{totalCost.toLocaleString()}
+                                            ₹{totalCost.toLocaleString('en-IN')}
                                         </span>
                                     </div>
                                 </div>
@@ -572,7 +572,7 @@ export default function DiagnosticsTab({
                                                         </span>
                                                     </td>
                                                     <td className="px-3 py-2 text-right font-mono font-bold text-slate-900 whitespace-nowrap align-middle">
-                                                        {item.cost > 0 ? `₹${Number(item.cost).toLocaleString()}` : '—'}
+                                                        {item.cost > 0 ? `₹${Number(item.cost).toLocaleString('en-IN')}` : '—'}
                                                     </td>
                                                     <td className="px-3 py-2 align-middle">
                                                         {item.status === 'CANCELLED' ? (

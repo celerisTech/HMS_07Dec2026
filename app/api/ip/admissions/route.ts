@@ -374,15 +374,41 @@ async function _hms_POST(request: Request) {
         }
       })(),
 
-      // 2. If transferred from OP Visit, mark OP visit as COMPLETED and link IP admission
+      // 2. If transferred from OP Visit, mark OP visit as COMPLETED and link IP admission without overwriting clinical notes
       (async () => {
         if (opVisitId) {
           try {
+            const existingOp = await prisma.oPVisit.findUnique({
+              where: { id: opVisitId },
+              select: { notes: true }
+            });
+            const transferTag = `[Transferred to IP: #${result.id.slice(0, 8)}]`;
+            let nextNotes: string = transferTag;
+            const rawNotes = (existingOp?.notes || '').trim();
+            if (rawNotes.startsWith('{')) {
+              try {
+                const parsed = JSON.parse(rawNotes);
+                if (parsed && typeof parsed === 'object') {
+                  nextNotes = JSON.stringify({
+                    ...parsed,
+                    transferredAdmissionId: result.id,
+                    transferredTag: transferTag
+                  });
+                } else {
+                  nextNotes = rawNotes;
+                }
+              } catch {
+                nextNotes = `${rawNotes}\n${transferTag}`;
+              }
+            } else if (rawNotes) {
+              nextNotes = rawNotes.includes(transferTag) ? rawNotes : `${rawNotes}\n${transferTag}`;
+            }
+
             await prisma.oPVisit.update({
               where: { id: opVisitId },
               data: {
                 status: 'COMPLETED',
-                notes: `[Transferred to IP: #${result.id.slice(0, 8)}]`
+                notes: nextNotes
               }
             });
           } catch (opErr) {

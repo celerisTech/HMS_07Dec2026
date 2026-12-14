@@ -82,6 +82,8 @@ function CashierDashboardContent() {
                     queryParams.append('type', 'IP_FINAL_BILL,ADMISSION_ADVANCE');
                 } else if (activeTab === 'ASSET_EXPENSES') {
                     queryParams.append('type', 'ASSET_PURCHASE,ASSET_AMC,ASSET_MAINTENANCE');
+                } else if (activeTab === 'CONSULTATION') {
+                    queryParams.append('type', 'CONSULTATION,DOCTOR_CHANGE_EXTRA,DOCTOR_CHANGE_REFUND');
                 } else if (activeTab !== 'PENDING_ALL') {
                     queryParams.append('type', activeTab);
                 }
@@ -789,12 +791,14 @@ function CashierDashboardContent() {
                                                             <span className="text-xs text-slate-600 font-medium">
                                                                 {req.requestType === 'NEW_PATIENT' ? 'Registration' :
                                                                     req.requestType === 'CONSULTATION' ? (req.registrationFee && Number(req.registrationFee) > 0 ? 'Consultation + Reg' : 'Consultation') :
-                                                                        req.requestType === 'DIAGNOSTIC' ? 'Diagnostic' :
-                                                                            req.requestType === 'IP_FINAL_BILL' ? 'IP Final Bill' :
-                                                                                req.requestType === 'ADMISSION_ADVANCE' ? 'IP Advance' :
-                                                                                    req.requestType === 'ASSET_PURCHASE' ? 'Asset Purchase' :
-                                                                                        req.requestType === 'ASSET_MAINTENANCE' ? 'Maintenance' :
-                                                                                            req.requestType === 'ASSET_AMC' ? 'Asset AMC' : 'Medication'}
+                                                                        req.requestType === 'DOCTOR_CHANGE_EXTRA' ? 'Doctor Change (+)' :
+                                                                            req.requestType === 'DOCTOR_CHANGE_REFUND' ? 'Doctor Refund (-)' :
+                                                                                req.requestType === 'DIAGNOSTIC' ? 'Diagnostic' :
+                                                                                    req.requestType === 'IP_FINAL_BILL' ? 'IP Final Bill' :
+                                                                                        req.requestType === 'ADMISSION_ADVANCE' ? 'IP Advance' :
+                                                                                            req.requestType === 'ASSET_PURCHASE' ? 'Asset Purchase' :
+                                                                                                req.requestType === 'ASSET_MAINTENANCE' ? 'Maintenance' :
+                                                                                                    req.requestType === 'ASSET_AMC' ? 'Asset AMC' : 'Medication'}
                                                             </span>
                                                         </td>
 

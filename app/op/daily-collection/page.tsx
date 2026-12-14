@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { format } from 'date-fns';
-import { Calendar, DollarSign, TrendingUp, Download, Printer, Trash2, Edit2, Save, X } from 'lucide-react';
+import { Calendar, DollarSign, TrendingUp, Download, Printer, Trash2, Edit2, Save, X, Plus } from 'lucide-react';
 import { toast } from 'sonner';
 import { formatCurrency } from '@/lib/utils/format';
 import ConfirmDialog from '@/app/components/ConfirmDialog';
@@ -28,6 +28,108 @@ export default function DailyCollectionPage() {
     const [isClearing, setIsClearing] = useState(false);
     const [txTypeFilter, setTxTypeFilter] = useState<'ALL' | 'OP' | 'IP'>('ALL');
     const [modeFilter, setModeFilter] = useState<'ALL' | 'CASH' | 'UPI' | 'CARD' | 'INSURANCE'>('ALL');
+
+    const userRoleUpper = String(currentUser?.role || '').toUpperCase();
+    const userPrivUpper = String(currentUser?.privilege || '').toUpperCase();
+    const isAdminUser = userRoleUpper === 'ADMIN' || userPrivUpper === 'ADMIN';
+    const isReceptionistUser = !isAdminUser && (
+        userRoleUpper === 'FRONT_DESK' ||
+        userPrivUpper === 'FRONT_DESK' ||
+        userRoleUpper === 'RECEPTIONIST' ||
+        userPrivUpper === 'RECEPTIONIST'
+    );
+    const canManageExpenses = isAdminUser || isReceptionistUser;
+
+    useEffect(() => {
+        if (isReceptionistUser && typeof window !== 'undefined') {
+            window.location.replace('/op/expenses');
+        }
+    }, [isReceptionistUser]);
+
+    // Daily Expenses state
+    const getLocalDateTimeStr = () => {
+        const now = new Date();
+        const pad = (n: number) => String(n).padStart(2, '0');
+        return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}`;
+    };
+    const [expenseForm, setExpenseForm] = useState({
+        givenTo: '',
+        amount: '',
+        expenseDate: getLocalDateTimeStr(),
+        purpose: '',
+        paymentType: 'CASH',
+    });
+    const [savingExpense, setSavingExpense] = useState(false);
+    const [deletingExpenseId, setDeletingExpenseId] = useState<string | null>(null);
+
+    const handleAddExpense = async (e: React.FormEvent) => {
+        e.preventDefault();
+        const amt = parseFloat(expenseForm.amount);
+        if (!expenseForm.givenTo.trim()) {
+            toast.error('Please enter Whom the amount was given to');
+            return;
+        }
+        if (!Number.isFinite(amt) || amt <= 0) {
+            toast.error('Please enter a valid expense amount');
+            return;
+        }
+        if (!expenseForm.purpose.trim()) {
+            toast.error('Please enter the Purpose of expense');
+            return;
+        }
+        setSavingExpense(true);
+        try {
+            const res = await fetch('/api/op/daily-collection', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    givenTo: expenseForm.givenTo.trim(),
+                    amount: amt,
+                    expenseDate: expenseForm.expenseDate || getLocalDateTimeStr(),
+                    purpose: expenseForm.purpose.trim(),
+                    paymentType: expenseForm.paymentType || 'CASH',
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data?.success) {
+                toast.error(data?.error || 'Failed to add expense');
+                return;
+            }
+            toast.success('Expense added and deducted from EOD collection');
+            setExpenseForm({
+                givenTo: '',
+                amount: '',
+                expenseDate: getLocalDateTimeStr(),
+                purpose: '',
+                paymentType: 'CASH',
+            });
+            await fetchDailyCollection(false);
+        } catch {
+            toast.error('Failed to add expense');
+        } finally {
+            setSavingExpense(false);
+        }
+    };
+
+    const handleDeleteExpense = async (expenseId: string) => {
+        setDeletingExpenseId(expenseId);
+        try {
+            const res = await fetch(`/api/op/daily-collection?expenseId=${encodeURIComponent(expenseId)}`, {
+                method: 'DELETE',
+            });
+            const data = await res.json();
+            if (!res.ok || !data?.success) {
+                toast.error(data?.error || 'Failed to delete expense');
+                return;
+            }
+            toast.success('Expense removed');
+            await fetchDailyCollection(false);
+        } catch {
+            toast.error('Failed to delete expense');
+        } finally {
+            setDeletingExpenseId(null);
+        }
+    };
 
     useEffect(() => {
         const localUser = authService.getCurrentUser();
@@ -326,26 +428,35 @@ export default function DailyCollectionPage() {
                         {(() => {
                             const op = collectionData.summary.opCollectionBreakdown || { cash: 0, upi: 0, card: 0, insurance: 0, total: 0 };
                             const ip = collectionData.summary.ipCollectionBreakdown || { cash: 0, upi: 0, card: 0, insurance: 0, total: 0 };
+                            const expSummary = collectionData.summary.expensesSummary || { total: 0, cash: 0, upi: 0, card: 0, bankTransfer: 0, count: 0 };
                             const totalCash = (op.cash || 0) + (ip.cash || 0);
                             const totalUpi = (op.upi || 0) + (ip.upi || 0);
                             const totalCard = (op.card || 0) + (ip.card || 0);
                             const totalIns = (op.insurance || 0) + (ip.insurance || 0);
                             const grandTotal = (op.total || 0) + (ip.total || 0);
+                            const expTotal = Number(expSummary.total || 0);
+                            const expCash = Number(expSummary.cash || 0);
+                            const netGrandTotal = grandTotal - expTotal;
+                            const netCashInHand = totalCash - expCash;
                             const totalReceipts = collectionData.summary.totalTransactions ?? (collectionData.transactions?.length || 0);
 
                             return (
                                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                                    {/* Card 1: Total Collection */}
+                                    {/* Card 1: Net EOD Collection */}
                                     <div className="bg-white rounded border border-slate-300 border-t-2 border-t-teal-700 p-3 shadow-2xs flex flex-col justify-between">
                                         <div className="flex items-center justify-between">
-                                            <span className="text-[11px] font-bold uppercase tracking-wider text-teal-800">Total Collection</span>
+                                            <span className="text-[11px] font-bold uppercase tracking-wider text-teal-800">
+                                                {expTotal > 0 ? 'Net Collection (EOD)' : 'Total Collection'}
+                                            </span>
                                             <span className="text-[10px] font-mono font-bold bg-teal-50 text-teal-800 px-2 py-0.5 rounded border border-teal-200">
                                                 {totalReceipts} Receipts
                                             </span>
                                         </div>
-                                        <p className="text-2xl font-black font-mono text-teal-800 mt-1">{formatCurrency(grandTotal)}</p>
-                                        <p className="text-[10.5px] text-slate-500 mt-1">
-                                            OP + IP Combined Settlement
+                                        <p className="text-2xl font-black font-mono text-teal-800 mt-1">{formatCurrency(netGrandTotal)}</p>
+                                        <p className="text-[10.5px] text-slate-500 mt-1 font-mono">
+                                            {expTotal > 0
+                                                ? `Gross ${formatCurrency(grandTotal)} − Exp ${formatCurrency(expTotal)}`
+                                                : 'OP + IP Combined Settlement'}
                                         </p>
                                     </div>
 
@@ -367,12 +478,21 @@ export default function DailyCollectionPage() {
                                         </p>
                                     </div>
 
-                                    {/* Card 4: Cash in Hand */}
+                                    {/* Card 4: Cash in Hand (Net of Cash Expenses) */}
                                     <div className="bg-white rounded border border-slate-300 border-t-2 border-t-[#ea580c] p-3 shadow-2xs flex flex-col justify-between">
-                                        <span className="text-[11px] font-bold uppercase tracking-wider text-[#ea580c]">Cash in Hand</span>
-                                        <p className="text-2xl font-black font-mono text-slate-900 mt-1">{formatCurrency(totalCash)}</p>
+                                        <div className="flex items-center justify-between">
+                                            <span className="text-[11px] font-bold uppercase tracking-wider text-[#ea580c]">Cash in Hand</span>
+                                            {expTotal > 0 && (
+                                                <span className="text-[10px] font-mono font-bold bg-rose-50 text-rose-700 px-1.5 py-0.5 rounded border border-rose-200">
+                                                    Exp: -{formatCurrency(expTotal)}
+                                                </span>
+                                            )}
+                                        </div>
+                                        <p className="text-2xl font-black font-mono text-slate-900 mt-1">{formatCurrency(netCashInHand)}</p>
                                         <p className="text-[10.5px] text-slate-500 mt-1 font-mono">
-                                            UPI {formatCurrency(totalUpi)} • Card {formatCurrency(totalCard)} • Ins {formatCurrency(totalIns)}
+                                            {expCash > 0
+                                                ? `Gross Cash ${formatCurrency(totalCash)} − ${formatCurrency(expCash)} • UPI ${formatCurrency(totalUpi - (expSummary.upi || 0))}`
+                                                : `UPI ${formatCurrency(totalUpi)} • Card ${formatCurrency(totalCard)} • Ins ${formatCurrency(totalIns)}`}
                                         </p>
                                     </div>
                                 </div>
@@ -472,15 +592,46 @@ export default function DailyCollectionPage() {
                                                     ))}
                                                 </tbody>
                                                 <tfoot>
-                                                    <tr className="bg-teal-50/80 border-t-2 border-teal-700 text-slate-900 font-bold text-xs">
-                                                        <td className="px-3.5 py-2 uppercase tracking-wider text-teal-900">Total Collection</td>
+                                                    <tr className="bg-slate-50 border-t border-slate-300 text-slate-800 font-bold text-xs">
+                                                        <td className="px-3.5 py-2 uppercase tracking-wider">Gross Collection</td>
                                                         <td className="px-3 py-2 text-center font-mono">{sumField('count')}</td>
                                                         <td className="px-3 py-2 text-right font-mono">{formatCurrency(sumField('cash'))}</td>
                                                         <td className="px-3 py-2 text-right font-mono text-teal-800">{formatCurrency(sumField('upi'))}</td>
                                                         <td className="px-3 py-2 text-right font-mono">{formatCurrency(sumField('card'))}</td>
                                                         <td className="px-3 py-2 text-right font-mono text-blue-800">{formatCurrency(sumField('insurance'))}</td>
-                                                        <td className="px-3 py-2 text-right font-mono font-black text-teal-900">{formatCurrency(sumField('total'))}</td>
+                                                        <td className="px-3 py-2 text-right font-mono font-black">{formatCurrency(sumField('total'))}</td>
                                                     </tr>
+                                                    {(() => {
+                                                        const exp = collectionData.summary.expensesSummary || { total: 0, cash: 0, upi: 0, card: 0, bankTransfer: 0, count: 0 };
+                                                        const netTotal = sumField('total') - Number(exp.total || 0);
+                                                        const netCash = sumField('cash') - Number(exp.cash || 0);
+                                                        const netUpi = sumField('upi') - Number(exp.upi || 0);
+                                                        const netCard = sumField('card') - Number(exp.card || 0);
+                                                        return (
+                                                            <>
+                                                                {Number(exp.total || 0) > 0 && (
+                                                                    <tr className="bg-rose-50/70 text-rose-800 font-semibold text-xs border-t border-rose-200">
+                                                                        <td className="px-3.5 py-2 uppercase tracking-wider">Less: Daily Expenses ({exp.count || 0})</td>
+                                                                        <td className="px-3 py-2 text-center font-mono">{exp.count || 0}</td>
+                                                                        <td className="px-3 py-2 text-right font-mono">-{formatCurrency(exp.cash || 0)}</td>
+                                                                        <td className="px-3 py-2 text-right font-mono">-{formatCurrency(exp.upi || 0)}</td>
+                                                                        <td className="px-3 py-2 text-right font-mono">-{formatCurrency(exp.card || 0)}</td>
+                                                                        <td className="px-3 py-2 text-right font-mono">{formatCurrency(0)}</td>
+                                                                        <td className="px-3 py-2 text-right font-mono font-black">-{formatCurrency(exp.total || 0)}</td>
+                                                                    </tr>
+                                                                )}
+                                                                <tr className="bg-teal-50/90 border-t-2 border-teal-700 text-slate-900 font-bold text-xs">
+                                                                    <td className="px-3.5 py-2 uppercase tracking-wider text-teal-900">Net Collection (End of Day)</td>
+                                                                    <td className="px-3 py-2 text-center font-mono">{sumField('count')}</td>
+                                                                    <td className="px-3 py-2 text-right font-mono">{formatCurrency(netCash)}</td>
+                                                                    <td className="px-3 py-2 text-right font-mono text-teal-800">{formatCurrency(netUpi)}</td>
+                                                                    <td className="px-3 py-2 text-right font-mono">{formatCurrency(netCard)}</td>
+                                                                    <td className="px-3 py-2 text-right font-mono text-blue-800">{formatCurrency(sumField('insurance'))}</td>
+                                                                    <td className="px-3 py-2 text-right font-mono font-black text-teal-900">{formatCurrency(netTotal)}</td>
+                                                                </tr>
+                                                            </>
+                                                        );
+                                                    })()}
                                                 </tfoot>
                                             </table>
                                         </div>
@@ -504,6 +655,151 @@ export default function DailyCollectionPage() {
                                 </>
                             );
                         })()}
+
+                        {/* 3.5 Daily Expenses Entry & Deduction Log (Admin & Receptionist only) */}
+                        {canManageExpenses && (
+                        <div id="daily-expenses" className="bg-white rounded border border-slate-300 shadow-2xs overflow-hidden">
+                            <div className="px-3.5 py-2 border-b border-slate-200 bg-slate-100 flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                    <h2 className="text-xs font-black text-slate-900 uppercase tracking-wider">Daily Expenses (Deducted from EOD Collection)</h2>
+                                    <span className="px-2 py-0.5 rounded text-[10.5px] font-bold bg-rose-50 text-rose-800 border border-rose-200 font-mono">
+                                        Total: {formatCurrency(collectionData.summary?.expensesSummary?.total || 0)}
+                                    </span>
+                                </div>
+                                <span className="text-[10.5px] text-slate-500 font-medium">
+                                    {(collectionData.expenses || []).length} Expense(s)
+                                </span>
+                            </div>
+
+                            {/* Add Expense Form */}
+                            <form onSubmit={handleAddExpense} className="p-3 bg-slate-50/70 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 items-end print:hidden">
+                                <div>
+                                    <label className="block text-[10px] font-bold text-slate-600 uppercase tracking-wider mb-1">Whom *</label>
+                                    <input
+                                        type="text"
+                                        placeholder="e.g. Staff / Vendor name"
+                                        value={expenseForm.givenTo}
+                                        onChange={(e) => setExpenseForm(prev => ({ ...prev, givenTo: e.target.value }))}
+                                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded text-xs focus:outline-none focus:border-teal-600"
+                                        required
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-[10px] font-bold text-slate-600 uppercase tracking-wider mb-1">Amount (₹) *</label>
+                                    <input
+                                        type="number"
+                                        min="1"
+                                        step="0.01"
+                                        placeholder="0.00"
+                                        value={expenseForm.amount}
+                                        onChange={(e) => setExpenseForm(prev => ({ ...prev, amount: e.target.value }))}
+                                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded text-xs font-mono font-semibold focus:outline-none focus:border-teal-600"
+                                        required
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-[10px] font-bold text-slate-600 uppercase tracking-wider mb-1">Date &amp; Time *</label>
+                                    <input
+                                        type="datetime-local"
+                                        value={expenseForm.expenseDate}
+                                        onChange={(e) => setExpenseForm(prev => ({ ...prev, expenseDate: e.target.value }))}
+                                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded text-xs font-mono focus:outline-none focus:border-teal-600"
+                                        required
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-[10px] font-bold text-slate-600 uppercase tracking-wider mb-1">Purpose of Given *</label>
+                                    <input
+                                        type="text"
+                                        placeholder="e.g.Tea, Stationery, Courier"
+                                        value={expenseForm.purpose}
+                                        onChange={(e) => setExpenseForm(prev => ({ ...prev, purpose: e.target.value }))}
+                                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded text-xs focus:outline-none focus:border-teal-600"
+                                        required
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-[10px] font-bold text-slate-600 uppercase tracking-wider mb-1">Payment Type *</label>
+                                    <select
+                                        value={expenseForm.paymentType}
+                                        onChange={(e) => setExpenseForm(prev => ({ ...prev, paymentType: e.target.value }))}
+                                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded text-xs font-semibold focus:outline-none focus:border-teal-600"
+                                    >
+                                        <option value="CASH">Cash</option>
+                                        <option value="UPI">UPI</option>
+                                        <option value="CARD">Card</option>
+                                        <option value="BANK_TRANSFER">Bank Transfer</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <button
+                                        type="submit"
+                                        disabled={savingExpense}
+                                        className="w-full px-3 py-1.5 bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white rounded text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                                    >
+                                        <Plus className="w-3.5 h-3.5" />
+                                        <span>{savingExpense ? 'Saving...' : 'Add Expense'}</span>
+                                    </button>
+                                </div>
+                            </form>
+
+                            {/* Expenses Table */}
+                            <div className="overflow-x-auto">
+                                <table className="w-full text-left border-collapse text-xs">
+                                    <thead>
+                                        <tr className="bg-[#f8fafc] text-slate-700 text-[11px] uppercase tracking-wider border-b border-slate-200 font-bold">
+                                            <th className="px-3 py-2">S.No</th>
+                                            <th className="px-3 py-2">Date &amp; Time</th>
+                                            <th className="px-3 py-2">Whom</th>
+                                            <th className="px-3 py-2">Purpose of Given</th>
+                                            <th className="px-3 py-2 text-center">Payment Type</th>
+                                            <th className="px-3 py-2 text-right">Amount (₹)</th>
+                                            <th className="px-3 py-2 text-center print:hidden">Action</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-200 bg-white">
+                                        {(!collectionData.expenses || collectionData.expenses.length === 0) ? (
+                                            <tr>
+                                                <td colSpan={7} className="px-3 py-4 text-center text-slate-400 text-xs">
+                                                    No expenses recorded for this period.
+                                                </td>
+                                            </tr>
+                                        ) : (
+                                            collectionData.expenses.map((exp: any, idx: number) => (
+                                                <tr key={exp.id} className="hover:bg-rose-50/30">
+                                                    <td className="px-3 py-2 font-mono text-slate-500">{idx + 1}</td>
+                                                    <td className="px-3 py-2 font-mono text-slate-600 whitespace-nowrap">
+                                                        {exp.expenseDate ? format(new Date(exp.expenseDate), 'dd/MM/yyyy hh:mm a') : '-'}
+                                                    </td>
+                                                    <td className="px-3 py-2 font-bold text-slate-900">{exp.givenTo}</td>
+                                                    <td className="px-3 py-2 text-slate-700">{exp.purpose}</td>
+                                                    <td className="px-3 py-2 text-center">
+                                                        <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold text-[10px] border border-slate-200">
+                                                            {exp.paymentType}
+                                                        </span>
+                                                    </td>
+                                                    <td className="px-3 py-2 text-right font-mono font-bold text-rose-700">
+                                                        -{formatCurrency(exp.amount || 0)}
+                                                    </td>
+                                                    <td className="px-3 py-2 text-center print:hidden">
+                                                        <button
+                                                            type="button"
+                                                            disabled={deletingExpenseId === exp.id}
+                                                            onClick={() => handleDeleteExpense(exp.id)}
+                                                            className="p-1 text-rose-600 hover:bg-rose-50 rounded cursor-pointer disabled:opacity-50"
+                                                            title="Delete Expense"
+                                                        >
+                                                            <Trash2 className="w-3.5 h-3.5" />
+                                                        </button>
+                                                    </td>
+                                                </tr>
+                                            ))
+                                        )}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                        )}
 
                         {/* 4. Collection Receipt Ledger (Placed Below Breakdown & Charts) */}
                         <div className="bg-white rounded border border-slate-300 shadow-2xs overflow-hidden">

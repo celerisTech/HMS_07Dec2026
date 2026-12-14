@@ -9,6 +9,8 @@ import { writeAudit } from '@/lib/services/audit.service';
 import { getClientIp } from '@/lib/rate-limiter';
 import { serverCache } from '@/lib/services/server-cache.service';
 import { getNextSequenceValue } from '@/lib/services/sequence.service';
+import { getServerHospitalTimezone } from '@/lib/services/hospital-time.service';
+import { getHospitalDayRange, getHospitalTodayYMD } from '@/lib/utils/time';
 
 const bloodGroupMap: Record<string, BloodGroup> = {
     'A+': BloodGroup.A_POSITIVE,
@@ -348,11 +350,13 @@ async function _hms_POST(request: NextRequest) {
         // For IP, patients are not charged upfront at cashier; the fee is deferred & added into their IP billing ledger upon admission
         const isIPDeferred = body.isIPMode === true || body.deferToIPBilling === true;
         if (body.registrationFee && parseFloat(body.registrationFee) > 0 && !isIPDeferred) {
-            const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+            const hospitalTz = await getServerHospitalTimezone();
+            const dateStr = getHospitalTodayYMD(hospitalTz).replace(/-/g, '');
+            const startOfDay = getHospitalDayRange(new Date(), hospitalTz).start;
             const count = await prisma.cashierPaymentRequest.count({
                 where: {
                     createdAt: {
-                        gte: new Date(new Date().setHours(0, 0, 0, 0)),
+                        gte: startOfDay,
                     }
                 }
             });

@@ -135,8 +135,6 @@ export default function PatientRegistrationForm({
                             age: data.age?.toString() || '',
                             gender: data.gender || 'Male',
                             bloodGroup: data.bloodGroup ? data.bloodGroup.replace('_POSITIVE', '+').replace('_NEGATIVE', '-') : '',
-                            height: data.height?.toString() || '',
-                            weight: data.weight?.toString() || '',
                             patientType: data.patientType || 'Walk-in',
                             referredBy: sanitize(data.referredBy),
                             idProofType: sanitize(data.idProofType) || 'Aadhaar Card',
@@ -307,8 +305,8 @@ export default function PatientRegistrationForm({
                             </div>
                         </div>
 
-                        {/* Demographics Row: DOB, Age, Gender, Blood Group, Height, Weight */}
-                        <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5">
+                        {/* Demographics Row: DOB, Age, Gender, Blood Group */}
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                             <div className="space-y-1">
                                 <label className="block text-xs font-semibold text-slate-700">
                                     Date of Birth
@@ -392,32 +390,6 @@ export default function PatientRegistrationForm({
                                     <option value="O+">O+</option>
                                     <option value="O-">O-</option>
                                 </select>
-                            </div>
-
-                            <div className="space-y-1">
-                                <label className="block text-xs font-semibold text-slate-700">
-                                    Height (cm)
-                                </label>
-                                <input
-                                    type="number"
-                                    step="0.01"
-                                    {...register('height')}
-                                    placeholder="170"
-                                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded text-xs font-medium text-slate-800 focus:outline-none focus:border-teal-500 shadow-2xs placeholder:text-slate-400"
-                                />
-                            </div>
-
-                            <div className="space-y-1">
-                                <label className="block text-xs font-semibold text-slate-700">
-                                    Weight (kg)
-                                </label>
-                                <input
-                                    type="number"
-                                    step="0.01"
-                                    {...register('weight')}
-                                    placeholder="70"
-                                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded text-xs font-medium text-slate-800 focus:outline-none focus:border-teal-500 shadow-2xs placeholder:text-slate-400"
-                                />
                             </div>
                         </div>
 

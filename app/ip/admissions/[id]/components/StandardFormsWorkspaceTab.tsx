@@ -225,7 +225,9 @@ export default function StandardFormsWorkspaceTab({
   // Compulsory Auto-Save tracking refs
   const lastSavedSnapshotRef = React.useRef<string>('');
   const loadedFormCodeRef = React.useRef<string>('');
+  const skipNextHydrationForCodeRef = React.useRef<string | null>(null);
   const autoSaveTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pushedHourlySigRef = React.useRef<string>('');
   const latestAutoSaveStateRef = React.useRef<{
     selectedFormCode: string;
     formData: Record<string, any>;
@@ -301,6 +303,9 @@ export default function StandardFormsWorkspaceTab({
     const payload = buildAutoSavePayload(codeToSave, dataToSave, byUser, adm, cForms);
 
     lastSavedSnapshotRef.current = rawSnap;
+    if (codeToSave === latestAutoSaveStateRef.current.selectedFormCode) {
+      skipNextHydrationForCodeRef.current = codeToSave;
+    }
     setSavedFormsMap(prev => ({
       ...prev,
       [codeToSave]: {
@@ -316,6 +321,69 @@ export default function StandardFormsWorkspaceTab({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
       ...(useKeepAlive ? { keepalive: true } : {})
+    }).then(() => {
+      // Push complete Hourly Vitals (RH/010) row to Daily Doctor Progress / observations once all vital fields are filled
+      if (codeToSave === 'RH/010' && Array.isArray(payload.formData?.observations)) {
+        const completeRows = payload.formData.observations.filter((r: any) =>
+          Boolean(
+            String(r?.temp || '').trim() &&
+            String(r?.pulse || '').trim() &&
+            String(r?.bp || '').trim() &&
+            String(r?.spo2 || '').trim() &&
+            String(r?.rr || '').trim() &&
+            String(r?.gcs || '').trim()
+          )
+        );
+        if (completeRows.length > 0) {
+          const latestRow = completeRows[completeRows.length - 1];
+          const sig = JSON.stringify({
+            d: latestRow.date,
+            t: latestRow.time,
+            temp: latestRow.temp,
+            pulse: latestRow.pulse,
+            bp: latestRow.bp,
+            spo2: latestRow.spo2,
+            rr: latestRow.rr,
+            gcs: latestRow.gcs
+          });
+          if (sig !== pushedHourlySigRef.current) {
+            pushedHourlySigRef.current = sig;
+            // Parse DD/MM/YYYY + HH:mm into ISO timestamp
+            let obsIso = new Date().toISOString();
+            const dParts = String(latestRow.date || '').split('/');
+            if (dParts.length === 3) {
+              const tParts = String(latestRow.time || '00:00').split(':');
+              const dt = new Date(
+                Number(dParts[2]),
+                Number(dParts[1]) - 1,
+                Number(dParts[0]),
+                Number(tParts[0] || 0),
+                Number(tParts[1] || 0)
+              );
+              if (!isNaN(dt.getTime())) obsIso = dt.toISOString();
+            }
+            fetch(`/api/ip/admissions/${admissionId}/observations`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                observationDate: obsIso,
+                temperature: String(latestRow.temp).trim(),
+                bloodPressure: String(latestRow.bp).trim(),
+                pulse: String(latestRow.pulse).trim(),
+                respiratoryRate: String(latestRow.rr).trim(),
+                spO2: String(latestRow.spo2).trim(),
+                notes: `From Nurse Hourly Vitals (RH/010) · GCS: ${String(latestRow.gcs).trim()}/15`,
+                staffSignature: String(latestRow.nurseSign || byUser || 'Staff RN').trim()
+              }),
+              ...(useKeepAlive ? { keepalive: true } : {})
+            }).then(() => {
+              if (typeof window !== 'undefined') {
+                window.dispatchEvent(new CustomEvent('ip-observations-updated'));
+              }
+            }).catch(() => {});
+          }
+        }
+      }
     }).catch(err => console.warn('Auto-save failed:', err));
   }, [admissionId]);
 
@@ -443,15 +511,16 @@ export default function StandardFormsWorkspaceTab({
     const doctorName = stoppedByDoctor.trim() || defaultDoc;
     const targetKey = normalizeDrugKey(stopModal.medName);
 
-    // 1. Update RH/012 Drug Chart (MAR) medications
+    // 1. Update RH/012 Drug Chart (MAR) medications & IV fluids
     const currentMarFormData = selectedFormCode === 'RH/012' 
       ? { ...formData } 
       : { ...(savedFormsMap['RH/012']?.parsedData || {}) };
     const marMeds = Array.isArray(currentMarFormData.medications) ? [...currentMarFormData.medications] : [];
+    const marIvFluids = Array.isArray(currentMarFormData.ivFluids) ? [...currentMarFormData.ivFluids] : [];
     
     marMeds.forEach((m: any, idx: number) => {
       const k = normalizeDrugKey(m.name || m.medicineName || '');
-      if (k === targetKey || (stopModal.source === 'RH012' && idx === stopModal.medIndex)) {
+      if (k === targetKey || (!targetKey && stopModal.source === 'RH012' && idx === stopModal.medIndex)) {
         marMeds[idx] = {
           ...m,
           status: 'STOPPED',
@@ -460,6 +529,23 @@ export default function StandardFormsWorkspaceTab({
           stoppedReason: stopReason.trim(),
           stoppedBy: doctorName,
           replacementDrug: replacementDrug.trim()
+        };
+      }
+    });
+
+    marIvFluids.forEach((iv: any, idx: number) => {
+      const k = normalizeDrugKey(iv.name || '');
+      if ((targetKey && k === targetKey) || (stopModal.source === 'RH012' && idx === stopModal.medIndex && (k === targetKey || !targetKey))) {
+        marIvFluids[idx] = {
+          ...iv,
+          status: 'STOPPED',
+          stopType: stopType,
+          stopDateTime: nowStr,
+          stoppedDate: nowStr,
+          stoppedReason: stopReason.trim(),
+          stoppedBy: doctorName,
+          replacementDrug: replacementDrug.trim(),
+          stopLog: { time: nowStr, nurse: doctorName }
         };
       }
     });
@@ -545,7 +631,7 @@ export default function StandardFormsWorkspaceTab({
       replacementDrug: replacementDrug.trim()
     });
 
-    const updatedMarData = { ...currentMarFormData, medications: marMeds };
+    const updatedMarData = { ...currentMarFormData, medications: marMeds, ivFluids: marIvFluids };
     const updatedDocData = { ...currentDocFormData, prescriptions: docPrescriptions, dailyRounds: updatedDailyRounds };
     const updatedAdmData = { ...currentAdmFormData, prescriptions: admPrescriptions };
 
@@ -612,6 +698,7 @@ export default function StandardFormsWorkspaceTab({
       ? { ...formData } 
       : { ...(savedFormsMap['RH/012']?.parsedData || {}) };
     const marMeds = Array.isArray(currentMarFormData.medications) ? [...currentMarFormData.medications] : [];
+    const marIvFluids = Array.isArray(currentMarFormData.ivFluids) ? [...currentMarFormData.ivFluids] : [];
     
     marMeds.forEach((m: any, idx: number) => {
       const k = normalizeDrugKey(m.name || m.medicineName || '');
@@ -619,6 +706,22 @@ export default function StandardFormsWorkspaceTab({
         marMeds[idx] = {
           ...m,
           status: 'ACTIVE',
+          stoppedDate: undefined,
+          stoppedReason: undefined,
+          stoppedBy: undefined,
+          replacementDrug: undefined
+        };
+      }
+    });
+
+    marIvFluids.forEach((iv: any, idx: number) => {
+      const k = normalizeDrugKey(iv.name || '');
+      if (k === targetKey) {
+        const { stopLog: _sl, ...rest } = iv;
+        marIvFluids[idx] = {
+          ...rest,
+          status: 'ACTIVE',
+          stopDateTime: '',
           stoppedDate: undefined,
           stoppedReason: undefined,
           stoppedBy: undefined,
@@ -673,7 +776,7 @@ export default function StandardFormsWorkspaceTab({
       replacementDrug: undefined
     });
 
-    const updatedMarData = { ...currentMarFormData, medications: marMeds };
+    const updatedMarData = { ...currentMarFormData, medications: marMeds, ivFluids: marIvFluids };
     const updatedDocData = { ...currentDocFormData, prescriptions: docPrescriptions, dailyRounds: updatedDailyRounds };
     const updatedAdmData = { ...currentAdmFormData, prescriptions: admPrescriptions };
 
@@ -1315,6 +1418,10 @@ export default function StandardFormsWorkspaceTab({
 
   // When selected form changes, load saved data or defaults with live DB fallback
   useEffect(() => {
+    if (skipNextHydrationForCodeRef.current === selectedFormCode) {
+      skipNextHydrationForCodeRef.current = null;
+      return;
+    }
     if (
       loadedFormCodeRef.current === selectedFormCode &&
       lastSavedSnapshotRef.current &&
@@ -1606,8 +1713,16 @@ export default function StandardFormsWorkspaceTab({
           merged.respiratoryRate = admission?.vitals?.respiratoryRate || admission?.vitals?.rr || baseObs?.respiratoryRate || admission?.patient?.opVisits?.[0]?.respiratoryRate || '';
           merged.rr = merged.respiratoryRate;
         }
-        if (merged.painScore === undefined || merged.painScore === '' || merged.painScore === null || String(merged.painScore).toLowerCase() === 'null') {
-          const rawPain = admission?.vitals?.painScore ?? baseObs?.painScore;
+        const rh008Pain = savedFormsMap?.['RH/008']?.parsedData?.painScore ?? savedFormsMap?.['RH/008']?.parsedData?.overallPainScore;
+        const hasRh008Pain = rh008Pain !== undefined && rh008Pain !== null && String(rh008Pain).trim() !== '' && String(rh008Pain).toLowerCase() !== 'null';
+        if (
+          merged.painScore === undefined ||
+          merged.painScore === '' ||
+          merged.painScore === null ||
+          String(merged.painScore).toLowerCase() === 'null' ||
+          (String(merged.painScore) === '0' && hasRh008Pain && String(rh008Pain) !== '0')
+        ) {
+          const rawPain = hasRh008Pain ? rh008Pain : (admission?.vitals?.painScore ?? baseObs?.painScore);
           merged.painScore = rawPain !== undefined && rawPain !== null && String(rawPain).toLowerCase() !== 'null' ? String(rawPain) : '0';
         }
 
@@ -2208,6 +2323,13 @@ export default function StandardFormsWorkspaceTab({
         }
         if (liveAdmissionDiags.length > 0) {
           defaults.investigations = liveAdmissionDiags;
+        }
+        const rh008Pain = savedFormsMap?.['RH/008']?.parsedData?.painScore ?? savedFormsMap?.['RH/008']?.parsedData?.overallPainScore;
+        if (rh008Pain !== undefined && rh008Pain !== null && String(rh008Pain).trim() !== '' && String(rh008Pain).toLowerCase() !== 'null') {
+          defaults.painScore = String(rh008Pain);
+          if (defaults.vitals && typeof defaults.vitals === 'object') {
+            defaults.vitals.pain = String(rh008Pain);
+          }
         }
       }
       if (selectedFormCode === 'RH/009') {
@@ -2842,8 +2964,35 @@ export default function StandardFormsWorkspaceTab({
             .catch(e => console.error('Error syncing RH006 vitals to observations:', e));
         }
 
-        // Sync Morse & Braden risk assessments to backend clinical risk assessments table
+        // Sync Morse & Braden risk assessments to backend clinical risk assessments table, and sync Pain Score to RH/006
         if (selectedFormCode === 'RH/008') {
+          const nursePain = fd.painScore ?? fd.overallPainScore;
+          if (nursePain !== undefined && nursePain !== null && String(nursePain).trim() !== '') {
+            const painStr = String(nursePain);
+            const existingR6 = savedFormsMap?.['RH/006']?.parsedData;
+            if (existingR6 && typeof existingR6 === 'object') {
+              const updatedR6 = {
+                ...existingR6,
+                painScore: painStr,
+                vitals: { ...(existingR6.vitals || {}), pain: painStr }
+              };
+              setSavedFormsMap(prev => ({
+                ...prev,
+                'RH/006': { ...(prev['RH/006'] || {}), parsedData: updatedR6 }
+              }));
+              fetch('/api/clinical/standard-forms', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  admissionId,
+                  formCode: 'RH/006',
+                  formTitle: 'Inpatient Initial Medical Assessment',
+                  formData: updatedR6,
+                  completedBy: savedFormsMap?.['RH/006']?.completedBy || completedBy || 'Doctor'
+                })
+              }).catch(() => {});
+            }
+          }
           const mRec = Array.isArray(fd.clinicalRiskAssessments) ? fd.clinicalRiskAssessments.find((r: any) => r.assessmentType === 'MORSE_FALL') : null;
           const bRec = Array.isArray(fd.clinicalRiskAssessments) ? fd.clinicalRiskAssessments.find((r: any) => r.assessmentType === 'BRADEN_BEDSORE') : null;
 
@@ -3520,8 +3669,8 @@ export default function StandardFormsWorkspaceTab({
                 </span>
               )}
 
-              {/* Attending Doctor / Staff Selector (hidden on RH/007 where per-date Round Doctor is used) */}
-              {selectedFormCode !== 'RH/007' && (
+              {/* Attending Doctor / Staff Selector (hidden on Doctor Workspace, Nurse Initial Assessment, Drug Chart, Hourly Vitals & Nurses Notes) */}
+              {!['RH/006', 'RH/007', 'RH/008', 'RH/009', 'RH/010', 'RH/012'].includes(selectedFormCode) && (
               <div className="flex items-center gap-1.5 flex-wrap ml-1 pl-2 border-l border-slate-300">
                 <span className="font-bold text-slate-700 uppercase text-[10px] whitespace-nowrap">
                   Attending Doctor / Staff:
@@ -3627,6 +3776,9 @@ export default function StandardFormsWorkspaceTab({
                               type="button"
                               onClick={() => {
                                 setCompletedBy(`${nName} (Staff Nurse)`);
+                                if (selectedFormCode === 'RH/012') {
+                                  setFormData(prev => ({ ...prev, dutyNurse: `Sr. ${nName} (RN)` }));
+                                }
                                 setStaffDropdown(null);
                               }}
                               className="w-full text-left px-3 py-1.5 hover:bg-teal-50 text-slate-800 font-medium flex items-center justify-between cursor-pointer"
@@ -3640,6 +3792,9 @@ export default function StandardFormsWorkspaceTab({
                           type="button"
                           onClick={() => {
                             setCompletedBy('Staff Nurse / Duty Nurse');
+                            if (selectedFormCode === 'RH/012') {
+                              setFormData(prev => ({ ...prev, dutyNurse: 'Staff Nurse (RN)' }));
+                            }
                             setStaffDropdown(null);
                           }}
                           className="w-full text-left px-3 py-1.5 hover:bg-slate-100 text-slate-700 italic border-t border-slate-100 cursor-pointer"

@@ -108,8 +108,10 @@ export function renderInteractiveFields(
           data={data}
           updateField={updateField}
           admission={admission}
+          completedBy={completedBy}
           doctors={doctors}
           nurses={nurses}
+          employees={employees}
           liveAdmissionMeds={liveAdmissionMeds}
           savedFormsMap={savedFormsMap}
           onOpenPrescription={onOpenPrescription}

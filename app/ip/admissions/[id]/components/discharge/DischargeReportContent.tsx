@@ -53,6 +53,18 @@ export function parseLabItemResults(it: any) {
   }];
 }
 
+function cleanReportText(val: any): string {
+  if (!val) return '';
+  return String(val)
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(div|p|li)>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export interface DischargeReportContentProps {
   admission: any;
   admissionId: string;
@@ -181,9 +193,9 @@ export default function DischargeReportContent({
                 </tr>
                 <tr>
                   <td className="border border-[#AAAAAA] bg-[#F5F5F5] font-bold text-black px-2 py-1">Admitting Diagnosis</td>
-                  <td className="border border-[#AAAAAA] text-black px-2 py-1">{summary.admittingDiagnosis || admission?.diagnosis || '-'}</td>
+                  <td className="border border-[#AAAAAA] text-black px-2 py-1 whitespace-pre-line">{cleanReportText(summary.admittingDiagnosis || admission?.diagnosis) || '-'}</td>
                   <td className="border border-[#AAAAAA] bg-[#F5F5F5] font-bold text-black px-2 py-1">Final Diagnosis (ICD-10)</td>
-                  <td className="border border-[#AAAAAA] text-black font-bold px-2 py-1">{summary.diagnosis || admission?.diagnosis || '-'}</td>
+                  <td className="border border-[#AAAAAA] text-black font-bold px-2 py-1 whitespace-pre-line">{cleanReportText(summary.diagnosis || admission?.diagnosis) || '-'}</td>
                 </tr>
               </tbody>
             </table>
@@ -331,17 +343,24 @@ export default function DischargeReportContent({
               </thead>
               <tbody>
                 {(() => {
-                  const validLabs = Array.isArray(summary.laboratoryResults)
+                  const rawLabs = Array.isArray(summary.laboratoryResults)
                     ? summary.laboratoryResults.filter((r: any) => r && r.parameter && r.parameter.trim())
                     : [];
-                  const displayLabs = validLabs.length > 0
-                    ? validLabs
+                  const sourceLabs = rawLabs.length > 0
+                    ? rawLabs
                     : (diagnostics && diagnostics.length > 0
                         ? diagnostics.flatMap((o: any) => o.items || []).filter((it: any) => {
                             const cat = (it.scanType || '').toLowerCase();
                             return cat.includes('blood') || cat.includes('lab') || cat.includes('urine');
                           }).flatMap((it: any) => parseLabItemResults(it))
                         : []);
+                  const seenParams = new Set<string>();
+                  const displayLabs = sourceLabs.filter((r: any) => {
+                    const key = String(r.parameter || '').trim().toLowerCase();
+                    if (!key || seenParams.has(key)) return false;
+                    seenParams.add(key);
+                    return true;
+                  });
 
                   return displayLabs.length > 0 ? (
                     displayLabs.map((item: any, i: number) => (
@@ -476,11 +495,10 @@ export default function DischargeReportContent({
             <table className="w-full border-collapse border border-[#AAAAAA] text-[9pt] mb-1">
               <thead className="bg-[#1B4F8A] text-white">
                 <tr>
-                  <th className="border border-[#AAAAAA] px-2.5 py-1.5 text-left w-[28.8%] font-bold align-middle">Drug Name</th>
-                  <th className="border border-[#AAAAAA] px-2.5 py-1.5 text-left w-[16.2%] font-bold align-middle">Dose</th>
-                  <th className="border border-[#AAAAAA] px-2.5 py-1.5 text-left w-[13.8%] font-bold align-middle">Route</th>
-                  <th className="border border-[#AAAAAA] px-2.5 py-1.5 text-left w-[19.6%] font-bold align-middle">Frequency</th>
-                  <th className="border border-[#AAAAAA] px-2.5 py-1.5 text-left w-[21.6%] font-bold align-middle">Duration</th>
+                  <th className="border border-[#AAAAAA] px-2.5 py-1.5 text-left w-[36%] font-bold align-middle">Drug Name</th>
+                  <th className="border border-[#AAAAAA] px-2.5 py-1.5 text-left w-[20%] font-bold align-middle">Dose</th>
+                  <th className="border border-[#AAAAAA] px-2.5 py-1.5 text-left w-[18%] font-bold align-middle">Route</th>
+                  <th className="border border-[#AAAAAA] px-2.5 py-1.5 text-left w-[26%] font-bold align-middle">Frequency</th>
                 </tr>
               </thead>
               <tbody>
@@ -491,12 +509,11 @@ export default function DischargeReportContent({
                       <td className="border border-[#AAAAAA] px-2.5 py-1 text-black align-middle">{m.dosage || '-'}</td>
                       <td className="border border-[#AAAAAA] px-2.5 py-1 text-black align-middle">{m.route || '-'}</td>
                       <td className="border border-[#AAAAAA] px-2.5 py-1 text-black align-middle">{m.frequency || '-'}</td>
-                      <td className="border border-[#AAAAAA] px-2.5 py-1 text-black align-middle">{m.duration ? `${m.duration} days` : '-'}</td>
                     </tr>
                   ))
                 ) : (
                   <tr>
-                    <td colSpan={5} className="border border-[#AAAAAA] px-2.5 py-2 text-center text-slate-500 italic align-middle">
+                    <td colSpan={4} className="border border-[#AAAAAA] px-2.5 py-2 text-center text-slate-500 italic align-middle">
                       No inpatient medications recorded.
                     </td>
                   </tr>
@@ -506,9 +523,37 @@ export default function DischargeReportContent({
           </div>
         </section>
 
-        {/* 7. HOSPITAL COURSE & PROGRESS */}
+        {/* 7. HOSPITAL COURSE & PROGRESS (Day-wise) */}
         <section className="space-y-1.5">
-          {doctorNotes && doctorNotes.length > 0 ? (
+          {summary.hospitalCourse ? (
+            (() => {
+              const paras = summary.hospitalCourse.split(/\n+/).map((para: string) => para.trim()).filter(Boolean);
+              const renderDayPara = (para: string) => {
+                const m = para.match(/^(Day\s+\d+[^:]*:)(.*)$/i);
+                if (m) {
+                  return (<><strong>{m[1]}</strong>{m[2]}</>);
+                }
+                return para;
+              };
+              return (
+                <>
+                  <div data-pdf-block="true">
+                    <h2 className="text-[#1B4F8A] font-bold text-[11pt] uppercase border-b-[1.5px] border-[#1B4F8A] pb-0.5 mb-1.5 tracking-wide">
+                      HOSPITAL COURSE & PROGRESS
+                    </h2>
+                    <div className="text-[9pt] text-black leading-relaxed text-justify mb-1">
+                      {paras[0] ? renderDayPara(paras[0]) : 'Course uneventful during hospital stay. Patient monitored and treated as per protocol.'}
+                    </div>
+                  </div>
+                  {paras.slice(1).map((para: string, i: number) => (
+                    <div key={i + 1} data-pdf-block="true" className="text-[9pt] text-black leading-relaxed text-justify mb-1">
+                      {renderDayPara(para)}
+                    </div>
+                  ))}
+                </>
+              );
+            })()
+          ) : doctorNotes && doctorNotes.length > 0 ? (
             <>
               <div data-pdf-block="true">
                 <h2 className="text-[#1B4F8A] font-bold text-[11pt] uppercase border-b-[1.5px] border-[#1B4F8A] pb-0.5 mb-1.5 tracking-wide">
@@ -524,27 +569,6 @@ export default function DischargeReportContent({
                 </div>
               ))}
             </>
-          ) : summary.hospitalCourse ? (
-            (() => {
-              const paras = summary.hospitalCourse.split('\n\n').map((para: string) => para.trim()).filter(Boolean);
-              return (
-                <>
-                  <div data-pdf-block="true">
-                    <h2 className="text-[#1B4F8A] font-bold text-[11pt] uppercase border-b-[1.5px] border-[#1B4F8A] pb-0.5 mb-1.5 tracking-wide">
-                      HOSPITAL COURSE & PROGRESS
-                    </h2>
-                    <div className="text-[9pt] text-black leading-relaxed text-justify mb-1">
-                      {paras[0] || 'Course uneventful during hospital stay. Patient monitored and treated as per protocol.'}
-                    </div>
-                  </div>
-                  {paras.slice(1).map((para: string, i: number) => (
-                    <div key={i + 1} data-pdf-block="true" className="text-[9pt] text-black leading-relaxed text-justify mb-1">
-                      {para}
-                    </div>
-                  ))}
-                </>
-              );
-            })()
           ) : (
             <div data-pdf-block="true">
               <h2 className="text-[#1B4F8A] font-bold text-[11pt] uppercase border-b-[1.5px] border-[#1B4F8A] pb-0.5 mb-1.5 tracking-wide">
@@ -563,38 +587,48 @@ export default function DischargeReportContent({
             <h2 className="text-[#1B4F8A] font-bold text-[11pt] uppercase border-b-[1.5px] border-[#1B4F8A] pb-0.5 mb-1.5 tracking-wide">
               CONDITION AT DISCHARGE
             </h2>
-            <table className="w-full border-collapse border border-[#AAAAAA] text-[9pt]">
-              <tbody>
-                <tr>
-                  <td className="border border-[#AAAAAA] bg-[#F5F5F5] font-bold text-black px-2 py-1 w-[24.5%]">Discharge Condition</td>
-                  <td className="border border-[#AAAAAA] text-black px-2 py-1 w-[22%]">{summary.conditionAtDischarge || 'Stable'}</td>
-                  <td className="border border-[#AAAAAA] bg-[#F5F5F5] font-bold text-black px-2 py-1 w-[24.5%]">SpO2 at Discharge</td>
-                  <td className="border border-[#AAAAAA] text-black px-2 py-1 w-[29%]">
-                    {summary.dischargeSpO2 || (latestVital?.spO2 ? `${latestVital.spO2}% (Room Air)` : '-')}
-                  </td>
-                </tr>
-                <tr>
-                  <td className="border border-[#AAAAAA] bg-[#F5F5F5] font-bold text-black px-2 py-1">Temperature</td>
-                  <td className="border border-[#AAAAAA] text-black px-2 py-1">
-                    {latestVital?.temperature ? `${latestVital.temperature}°F` : 'Afebrile'}
-                  </td>
-                  <td className="border border-[#AAAAAA] bg-[#F5F5F5] font-bold text-black px-2 py-1">Blood Pressure</td>
-                  <td className="border border-[#AAAAAA] text-black px-2 py-1">
-                    {latestVital?.bloodPressure ? `${latestVital.bloodPressure} mmHg` : '-'}
-                  </td>
-                </tr>
-                <tr>
-                  <td className="border border-[#AAAAAA] bg-[#F5F5F5] font-bold text-black px-2 py-1">Heart Rate</td>
-                  <td className="border border-[#AAAAAA] text-black px-2 py-1">
-                    {latestVital?.pulse ? `${latestVital.pulse} bpm` : '-'}
-                  </td>
-                  <td className="border border-[#AAAAAA] bg-[#F5F5F5] font-bold text-black px-2 py-1">Respiratory Rate</td>
-                  <td className="border border-[#AAAAAA] text-black px-2 py-1">
-                    {latestVital?.respiratoryRate ? `${latestVital.respiratoryRate} breaths/min` : '-'}
-                  </td>
-                </tr>
-              </tbody>
-            </table>
+            {(() => {
+              const dex = summary.dischargeExamDetails || {};
+              const disBp = dex.bloodPressure || latestVital?.bloodPressure;
+              const disPulse = dex.pulse || latestVital?.pulse;
+              const disTemp = dex.temperature || latestVital?.temperature;
+              const disSpo2 = dex.spO2 ? `${String(dex.spO2).replace(/%$/, '')}%` : (summary.dischargeSpO2 || (latestVital?.spO2 ? `${latestVital.spO2}% (Room Air)` : '-'));
+              const disRr = dex.respiratoryRate || latestVital?.respiratoryRate;
+              return (
+                <>
+                  <table className="w-full border-collapse border border-[#AAAAAA] text-[9pt] mb-1.5">
+                    <tbody>
+                      <tr>
+                        <td className="border border-[#AAAAAA] bg-[#F5F5F5] font-bold text-black px-2 py-1 w-[24.5%]">Discharge Condition</td>
+                        <td className="border border-[#AAAAAA] text-black px-2 py-1 w-[22%]">{summary.conditionAtDischarge || 'Stable'}</td>
+                        <td className="border border-[#AAAAAA] bg-[#F5F5F5] font-bold text-black px-2 py-1 w-[24.5%]">SpO2 at Discharge</td>
+                        <td className="border border-[#AAAAAA] text-black px-2 py-1 w-[29%]">{disSpo2}</td>
+                      </tr>
+                      <tr>
+                        <td className="border border-[#AAAAAA] bg-[#F5F5F5] font-bold text-black px-2 py-1">Temperature</td>
+                        <td className="border border-[#AAAAAA] text-black px-2 py-1">{disTemp ? `${disTemp}°F` : 'Afebrile'}</td>
+                        <td className="border border-[#AAAAAA] bg-[#F5F5F5] font-bold text-black px-2 py-1">Blood Pressure</td>
+                        <td className="border border-[#AAAAAA] text-black px-2 py-1">{disBp ? `${disBp} mmHg` : '-'}</td>
+                      </tr>
+                      <tr>
+                        <td className="border border-[#AAAAAA] bg-[#F5F5F5] font-bold text-black px-2 py-1">Heart Rate</td>
+                        <td className="border border-[#AAAAAA] text-black px-2 py-1">{disPulse ? `${disPulse} bpm` : '-'}</td>
+                        <td className="border border-[#AAAAAA] bg-[#F5F5F5] font-bold text-black px-2 py-1">Respiratory Rate</td>
+                        <td className="border border-[#AAAAAA] text-black px-2 py-1">{disRr ? `${disRr} breaths/min` : '-'}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                  {summary.dischargeConditionSummary && (
+                    <div className="pl-3 space-y-0.5 text-[9pt] text-black">
+                      {summary.dischargeConditionSummary.split('\n').map((line: string, i: number) => {
+                        const cleaned = line.trim().replace(/^[•\-\*]\s*/, '');
+                        return cleaned && !/^VITALS AT DISCHARGE:/i.test(cleaned) ? <div key={i}>• {cleaned}</div> : null;
+                      })}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
           </div>
         </section>
 

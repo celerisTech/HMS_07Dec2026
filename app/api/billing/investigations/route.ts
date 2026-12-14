@@ -5,6 +5,8 @@ import { prisma } from '@/lib/prisma';
 import { getSession } from '@/lib/session';
 import { ipServerCache } from '@/lib/services/ip-cache.service';
 import { getNextSequenceValue, peekNextSequenceValue } from '@/lib/services/sequence.service';
+import { getServerHospitalTimezone } from '@/lib/services/hospital-time.service';
+import { getHospitalDayRange } from '@/lib/utils/time';
 import { getCachedInvestigationQueue, setCachedInvestigationQueue, invalidateInvestigationQueueCache } from './cache';
 
 interface DiagnosticItemSummary {
@@ -72,35 +74,46 @@ const LEAN_DIAGNOSTIC_ORDER_ITEM_SELECT = {
 
 // Queue cache helpers imported from ./cache
 
-// Helper to generate a sequential bill number like 349 or INV-20261207-0349 (atomic sequence)
-async function generateInvestigationBillNumber(peekOnly = false): Promise<{ displayBillNo: string; fullBillNumber: string }> {
-    const today = new Date();
-    const dateStr = today.toISOString().split('T')[0].replace(/-/g, '');
-    const prefix = `INV-${dateStr}-`;
+// Helper to generate continuous sequential bill numbers across days:
+// - Investigation & Treatment Billing: INV-00001, INV-00002, ...
+// - IP Billing: IP000001, IP000002, ...
+async function generateSequentialBillNumber(
+    series: 'INV' | 'IP' = 'INV',
+    peekOnly = false
+): Promise<{ displayBillNo: string; fullBillNumber: string }> {
+    const isIp = series === 'IP';
+    const seqKey = isIp ? 'IP-BILL' : 'INV-BILL';
+    const prefix = isIp ? 'IP' : 'INV-';
+    const padLength = isIp ? 6 : 5;
+    const pattern = isIp ? /^IP(\d+)$/ : /^INV-(\d+)$/;
 
     const seedFn = async () => {
-        const lastBill = await prisma.bill.findFirst({
+        const recentBills = await prisma.bill.findMany({
             where: { billNumber: { startsWith: prefix } },
             select: { billNumber: true },
-            orderBy: { billNumber: 'desc' }
+            orderBy: { createdAt: 'desc' },
+            take: 100
         });
-        if (lastBill?.billNumber) {
-            const parts = lastBill.billNumber.split('-');
-            const num = parseInt(parts[parts.length - 1], 10);
-            if (!isNaN(num) && num > 0) return num;
+        let maxNum = 0;
+        for (const b of recentBills) {
+            const match = b.billNumber.match(pattern);
+            if (match) {
+                const num = parseInt(match[1], 10);
+                if (!isNaN(num) && num > maxNum) maxNum = num;
+            }
         }
-        return 0;
+        return maxNum;
     };
 
     const seqNumber = peekOnly
-        ? await peekNextSequenceValue(`INV-${dateStr}`, seedFn)
-        : await getNextSequenceValue(`INV-${dateStr}`, seedFn);
+        ? await peekNextSequenceValue(seqKey, seedFn)
+        : await getNextSequenceValue(seqKey, seedFn);
 
-    const padded = String(seqNumber).padStart(4, '0');
+    const formatted = `${prefix}${String(seqNumber).padStart(padLength, '0')}`;
 
     return {
-        displayBillNo: String(seqNumber),
-        fullBillNumber: `${prefix}${padded}`
+        displayBillNo: formatted,
+        fullBillNumber: formatted
     };
 }
 
@@ -115,6 +128,9 @@ async function _hms_GET(request: NextRequest) {
         void _patientId;
         const billNo = searchParams.get('billNo');
         const report = searchParams.get('report');
+        const billSeriesParam = searchParams.get('billSeries')?.toUpperCase();
+        const includeAllActiveIPParam = searchParams.get('includeAllActiveIP') === 'true';
+        const activeBillSeries: 'INV' | 'IP' = (billSeriesParam === 'IP' || (includeAllActiveIPParam && billSeriesParam !== 'INV')) ? 'IP' : 'INV';
 
         // 0. If report=true: Fetch billed investigation/treatment bills filtered by date range
         if (report === 'true') {
@@ -122,8 +138,9 @@ async function _hms_GET(request: NextRequest) {
             const toDateStr = searchParams.get('toDate');
             const typeFilter = searchParams.get('patientType');
 
-            const startDt = fromDateStr ? new Date(`${fromDateStr}T00:00:00.000`) : new Date(new Date().setHours(0, 0, 0, 0));
-            const endDt = toDateStr ? new Date(`${toDateStr}T23:59:59.999`) : new Date(new Date().setHours(23, 59, 59, 999));
+            const hospitalTz = await getServerHospitalTimezone();
+            const startDt = getHospitalDayRange(fromDateStr || new Date(), hospitalTz).start;
+            const endDt = getHospitalDayRange(toDateStr || new Date(), hospitalTz).end;
 
             const whereClause: any = {
                 billDate: {
@@ -207,10 +224,14 @@ async function _hms_GET(request: NextRequest) {
             });
 
             const formatted = bills.map((b) => {
-                const parts = b.billNumber.split('-');
-                const lastPart = parts[parts.length - 1];
-                const parsedNum = parseInt(lastPart, 10);
-                const displayBillNo = !isNaN(parsedNum) ? String(parsedNum) : b.billNumber;
+                const isNewFormat = /^INV-\d+$/.test(b.billNumber) || /^IP\d+$/.test(b.billNumber);
+                let displayBillNo = b.billNumber;
+                if (!isNewFormat) {
+                    const parts = b.billNumber.split('-');
+                    const lastPart = parts[parts.length - 1];
+                    const parsedNum = parseInt(lastPart, 10);
+                    displayBillNo = !isNaN(parsedNum) ? String(parsedNum) : b.billNumber;
+                }
 
                 return {
                     id: b.id,
@@ -253,13 +274,18 @@ async function _hms_GET(request: NextRequest) {
         // 1. If billNo is provided: Lookup finished bill for viewing and reprinting (Image 3)
         if (billNo) {
             const cleaned = billNo.trim();
-            const padded = !isNaN(Number(cleaned)) ? cleaned.padStart(4, '0') : cleaned;
+            const isNumeric = !isNaN(Number(cleaned)) && cleaned !== '';
+            const padded4 = isNumeric ? cleaned.padStart(4, '0') : cleaned;
+            const invCandidate = isNumeric ? `INV-${cleaned.padStart(5, '0')}` : cleaned.toUpperCase();
+            const ipCandidate = isNumeric ? `IP${cleaned.padStart(6, '0')}` : cleaned.toUpperCase();
 
             const bill = await prisma.bill.findFirst({
                 where: {
                     OR: [
                         { billNumber: cleaned },
-                        { billNumber: { endsWith: `-${padded}` } },
+                        { billNumber: invCandidate },
+                        { billNumber: ipCandidate },
+                        { billNumber: { endsWith: `-${padded4}` } },
                         { billNumber: { endsWith: `-${cleaned}` } }
                     ]
                 },
@@ -286,9 +312,12 @@ async function _hms_GET(request: NextRequest) {
             if (bill) {
                 const pat = bill.patient || bill.admission?.patient || bill.opVisit?.patient;
                 const doc = bill.admission?.doctor || bill.opVisit?.doctor;
-                const displayNo = bill.billNumber.includes('-')
-                    ? bill.billNumber.split('-').pop()?.replace(/^0+/, '') || bill.billNumber
-                    : bill.billNumber;
+                const isNewSeries = /^INV-\d+$/.test(bill.billNumber) || /^IP\d+$/.test(bill.billNumber);
+                const displayNo = isNewSeries
+                    ? bill.billNumber
+                    : (bill.billNumber.includes('-')
+                        ? bill.billNumber.split('-').pop()?.replace(/^0+/, '') || bill.billNumber
+                        : bill.billNumber);
                 const isIpBill = bill.billType === 'IP' || Boolean(bill.admissionId);
 
                 return NextResponse.json({
@@ -345,7 +374,9 @@ async function _hms_GET(request: NextRequest) {
                 where: {
                     OR: [
                         { invoiceNumber: cleaned },
-                        { invoiceNumber: { endsWith: `-${padded}` } },
+                        { invoiceNumber: invCandidate },
+                        { invoiceNumber: ipCandidate },
+                        { invoiceNumber: { endsWith: `-${padded4}` } },
                         { invoiceNumber: { endsWith: `-${cleaned}` } },
                         { requestNumber: cleaned }
                     ]
@@ -509,7 +540,7 @@ async function _hms_GET(request: NextRequest) {
                         }
                     }
                 }),
-                generateInvestigationBillNumber(true)
+                generateSequentialBillNumber(activeBillSeries, true)
             ]);
 
             if (!admission) {
@@ -709,7 +740,7 @@ async function _hms_GET(request: NextRequest) {
                         }
                     }
                 }),
-                generateInvestigationBillNumber(true)
+                generateSequentialBillNumber('INV', true)
             ]);
 
             if (!visit) {
@@ -813,11 +844,16 @@ async function _hms_GET(request: NextRequest) {
 
         // 4. Fetch list of all patients with active diagnostic & treatment orders in parallel (fast & resilient)
         const includeAllActiveIP = searchParams.get('includeAllActiveIP') === 'true';
-        const cachedQueue = getCachedInvestigationQueue(includeAllActiveIP);
+        const forceFresh = searchParams.get('fresh') === 'true';
+        const cachedQueue = forceFresh ? null : getCachedInvestigationQueue(includeAllActiveIP);
         if (cachedQueue) {
+            const { displayBillNo: freshNextBillNo } = await generateSequentialBillNumber(activeBillSeries, true);
             return NextResponse.json({
                 success: true,
-                data: cachedQueue
+                data: {
+                    ...cachedQueue,
+                    nextBillNo: freshNextBillNo
+                }
             });
         }
 
@@ -1034,7 +1070,7 @@ async function _hms_GET(request: NextRequest) {
             });
         }
 
-        const { displayBillNo } = await generateInvestigationBillNumber(true);
+        const { displayBillNo } = await generateSequentialBillNumber(activeBillSeries, true);
         const responseData = {
             queue: Array.from(queueMap.values()),
             nextBillNo: displayBillNo
@@ -1089,8 +1125,9 @@ async function _hms_POST(request: NextRequest) {
             return NextResponse.json({ success: false, error: 'At least one investigation test must be selected for billing' }, { status: 400 });
         }
 
-        // 1. Generate unique sequential bill number
-        const { displayBillNo, fullBillNumber } = await generateInvestigationBillNumber();
+        // 1. Generate unique sequential bill number (continuous across days)
+        const targetBillSeries: 'INV' | 'IP' = body.billSeries === 'IP' ? 'IP' : 'INV';
+        const { displayBillNo, fullBillNumber } = await generateSequentialBillNumber(targetBillSeries);
 
         // 2. Fetch patient details
         const patient = await prisma.patient.findUnique({

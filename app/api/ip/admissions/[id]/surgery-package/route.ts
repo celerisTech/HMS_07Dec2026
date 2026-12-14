@@ -102,7 +102,7 @@ async function _hms_POST(
                 surgeryPackagePrice: price,
                 packageDetails: pkg
             },
-            message: `Surgery package "${pkg.packageName}" applied at agreed price ₹${price.toLocaleString()}`
+            message: `Surgery package "${pkg.packageName}" applied at agreed price ₹${price.toLocaleString('en-IN')}`
         });
     } catch (error: any) {
         console.error('Error applying surgery package to admission:', error);

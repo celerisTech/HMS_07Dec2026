@@ -4,6 +4,7 @@ import { prisma } from '@/lib/prisma';
 import { DEFAULT_OP_CASESHEET_CONFIG } from '@/lib/config/op-casesheet-config';
 import { DEFAULT_WARD_TYPES } from '@/lib/config/ward-types';
 import { invalidateBillingVoucherPolicyCache } from '@/lib/services/billing-ledger.service';
+import { invalidateHospitalTimeConfigCache } from '@/lib/services/hospital-time.service';
 import { serverCache } from '@/lib/services/server-cache.service';
 
 export const dynamic = 'force-dynamic';
@@ -154,6 +155,9 @@ async function _hms_POST(request: NextRequest) {
         serverCache.invalidatePrefix('master:');
         if (key === 'billing_voucher_policy') {
             invalidateBillingVoucherPolicyCache();
+        }
+        if (key === 'time_settings') {
+            invalidateHospitalTimeConfigCache();
         }
 
         // Also sync pharmacy setting to billing_settings for all billing businesses

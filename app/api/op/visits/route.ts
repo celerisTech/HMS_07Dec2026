@@ -5,49 +5,18 @@ import { prisma } from '@/lib/prisma';
 import { createOPVisitSchema, opVisitQuerySchema } from '@/lib/validations/op-visit';
 import { OPVisitStatus } from 'prisma-client-custom';
 import { serverCache } from '@/lib/services/server-cache.service';
+import { getServerHospitalTimezone } from '@/lib/services/hospital-time.service';
+import { parseHospitalDate, getHospitalWeekday } from '@/lib/utils/time';
 
 function invalidateOpVisitsCache() {
     serverCache.invalidatePrefix('op:');
 }
 
-/**
- * Robust date parser supporting YYYY-MM-DD, DD-MM-YYYY, DD/MM/YYYY, YYYY/MM/DD, and ISO strings.
- * Never throws or produces 'Invalid Date'. Returns null if parsing fails.
- */
-function parseDateParam(dateStr?: string): Date | null {
-    if (!dateStr || typeof dateStr !== 'string') return null;
-    const trimmed = dateStr.trim();
-    if (!trimmed) return null;
-
-    // 1. Check DD-MM-YYYY or DD/MM/YYYY (common in Indian / UK format)
-    const dmyMatch = trimmed.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
-    if (dmyMatch) {
-        const day = parseInt(dmyMatch[1], 10);
-        const month = parseInt(dmyMatch[2], 10) - 1;
-        const year = parseInt(dmyMatch[3], 10);
-        const d = new Date(year, month, day);
-        if (!isNaN(d.getTime())) return d;
-    }
-
-    // 2. Check YYYY-MM-DD or YYYY/MM/DD
-    const ymdMatch = trimmed.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
-    if (ymdMatch) {
-        const year = parseInt(ymdMatch[1], 10);
-        const month = parseInt(ymdMatch[2], 10) - 1;
-        const day = parseInt(ymdMatch[3], 10);
-        const d = new Date(year, month, day);
-        if (!isNaN(d.getTime())) return d;
-    }
-
-    // 3. Fallback to native Date
-    const d = new Date(trimmed);
-    return isNaN(d.getTime()) ? null : d;
-}
-
 async function _hms_GET(request: NextRequest) {
     try {
         const searchParams = request.nextUrl.searchParams;
-        const cacheKey = `op:visits:${searchParams.toString()}`;
+        const hospitalTz = await getServerHospitalTimezone();
+        const cacheKey = `op:visits:${hospitalTz}:${searchParams.toString()}`;
         const forceFresh = searchParams.get('fresh') === 'true';
 
         const payload = await serverCache.getOrSet(cacheKey, async () => {
@@ -83,23 +52,19 @@ async function _hms_GET(request: NextRequest) {
 
         const where: any = {};
 
-        // Robust date filter - support both single date and date range in any format (YYYY-MM-DD, DD-MM-YYYY, etc.)
-        const parsedStartDate = parseDateParam(validatedQuery.startDate);
-        const parsedEndDate = parseDateParam(validatedQuery.endDate);
-        const parsedSingleDate = parseDateParam(validatedQuery.date);
+        // Robust date filter anchored to configured Hospital Timezone
+        const parsedStartDate = parseHospitalDate(validatedQuery.startDate, hospitalTz);
+        const parsedEndDate = parseHospitalDate(validatedQuery.endDate, hospitalTz);
+        const parsedSingleDate = parseHospitalDate(validatedQuery.date, hospitalTz);
 
         if (parsedStartDate && parsedEndDate) {
-            let start = new Date(parsedStartDate);
-            start.setHours(0, 0, 0, 0);
-            let end = new Date(parsedEndDate);
-            end.setHours(23, 59, 59, 999);
+            let start = new Date(parsedStartDate.getTime());
+            let end = new Date(parsedEndDate.getTime() + 86400000 - 1);
 
             // If user selected inverted dates (e.g. from > to), swap them automatically
             if (start > end) {
-                const temp = start;
-                start = end;
-                end = temp;
-                end.setHours(23, 59, 59, 999);
+                start = new Date(parsedEndDate.getTime());
+                end = new Date(parsedStartDate.getTime() + 86400000 - 1);
             }
 
             where.visitDate = {
@@ -107,24 +72,18 @@ async function _hms_GET(request: NextRequest) {
                 lte: end,
             };
         } else if (parsedStartDate) {
-            const start = new Date(parsedStartDate);
-            start.setHours(0, 0, 0, 0);
             where.visitDate = {
-                gte: start,
+                gte: parsedStartDate,
             };
         } else if (parsedEndDate) {
-            const end = new Date(parsedEndDate);
-            end.setHours(23, 59, 59, 999);
+            const end = new Date(parsedEndDate.getTime() + 86400000 - 1);
             where.visitDate = {
                 lte: end,
             };
         } else if (parsedSingleDate) {
-            const date = new Date(parsedSingleDate);
-            date.setHours(0, 0, 0, 0);
-            const nextDay = new Date(date);
-            nextDay.setDate(nextDay.getDate() + 1);
+            const nextDay = new Date(parsedSingleDate.getTime() + 86400000);
             where.visitDate = {
-                gte: date,
+                gte: parsedSingleDate,
                 lt: nextDay,
             };
         }
@@ -267,6 +226,8 @@ async function _hms_GET(request: NextRequest) {
                             id: true,
                             requestNumber: true,
                             requestType: true,
+                            doctorName: true,
+                            opVisitData: true,
                             amount: true,
                             status: true,
                             paymentMode: true,
@@ -367,17 +328,14 @@ async function _hms_POST(request: NextRequest) {
         const body = await request.json();
         const validatedData = createOPVisitSchema.parse(body);
 
-        // Parse visit date
-        const visitDate = new Date(validatedData.visitDate);
-        visitDate.setHours(0, 0, 0, 0);
+        const hospitalTz = await getServerHospitalTimezone();
+        const visitDate = parseHospitalDate(validatedData.visitDate, hospitalTz) || parseHospitalDate(new Date(), hospitalTz)!;
 
-        // Get the day of week
-        const dayNames = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
-        const dayOfWeek = dayNames[visitDate.getDay()] as any;
+        // Get the day of week in configured Hospital Timezone
+        const dayOfWeek = getHospitalWeekday(visitDate, hospitalTz) as any;
 
         // Fetch doctor availability, last token, patient, doctor, and pending registration fee in parallel
-        const nextDay = new Date(visitDate);
-        nextDay.setDate(nextDay.getDate() + 1);
+        const nextDay = new Date(visitDate.getTime() + 86400000);
 
         const [availability, lastVisit, patient, doctor, pendingRegRequest] = await Promise.all([
             prisma.doctorAvailability.findUnique({

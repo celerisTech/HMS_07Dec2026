@@ -97,7 +97,7 @@ export function DashboardBarChart({
                 <div className="absolute right-0 bottom-full mb-2 z-30 w-60 bg-slate-900 text-white rounded-lg shadow-lg border border-slate-700 p-2.5 pointer-events-none">
                     <div className="text-[10px] font-bold uppercase tracking-wider text-slate-300 border-b border-slate-700 pb-1 mb-1.5 flex items-center justify-between">
                         <span>{axisLabel} List</span>
-                        <span className="font-mono text-white">{total.toLocaleString()}</span>
+                        <span className="font-mono text-white">{total.toLocaleString('en-IN')}</span>
                     </div>
                     <div className="space-y-1">
                         {items.map((item, idx) => {
@@ -212,7 +212,7 @@ export function DashboardDonutChart({
                         {hoveredItem ? hoveredItem.name : centerLabel}
                     </span>
                     <span className="text-xs font-black font-mono text-slate-900 truncate max-w-[76px]">
-                        {valuePrefix}{(hoveredItem ? hoveredItem.count : total).toLocaleString()}
+                        {valuePrefix}{(hoveredItem ? hoveredItem.count : total).toLocaleString('en-IN')}
                     </span>
                     {hoveredItem && (
                         <span className="text-[9px] font-bold font-mono text-teal-700">
@@ -229,7 +229,7 @@ export function DashboardDonutChart({
                         />
                         <span className="font-semibold">{hoveredItem.name}</span>
                         <span className="font-mono font-bold text-teal-300">
-                            {valuePrefix}{hoveredItem.count.toLocaleString()}
+                            {valuePrefix}{hoveredItem.count.toLocaleString('en-IN')}
                         </span>
                         <span className="font-mono text-[10px] text-slate-400">({hoveredPct}%)</span>
                     </div>
@@ -256,7 +256,7 @@ export function DashboardDonutChart({
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
                                 <span className="font-bold font-mono text-slate-900">
-                                    {valuePrefix}{item.count.toLocaleString()}
+                                    {valuePrefix}{item.count.toLocaleString('en-IN')}
                                 </span>
                                 <span className="text-[9px] font-bold text-slate-400 font-mono">
                                     {pct}%

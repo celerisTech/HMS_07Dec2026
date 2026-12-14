@@ -1,6 +1,8 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
+import GenericMedicineSelect from './GenericMedicineSelect';
+import ComorbidityDurationInput from './ComorbidityDurationInput';
 import {
     Activity,
     Pill,
@@ -507,12 +509,9 @@ export default function OPPatientMedicalRecordSection({
                                             <span className="text-xs font-bold text-slate-800" title={cond}>
                                                 {cond} :
                                             </span>
-                                            <input
-                                                type="text"
+                                            <ComorbidityDurationInput
                                                 value={conditionDurations[cond] || ''}
-                                                onChange={(e) => handleConditionDurationChange(cond, e.target.value)}
-                                                placeholder="Dur: e.g. 5 yrs"
-                                                className="w-24 px-1.5 py-0.5 bg-slate-50 border border-slate-300 text-xs font-semibold text-slate-900 focus:outline-none focus:border-teal-600 focus:bg-white"
+                                                onChange={(val) => handleConditionDurationChange(cond, val)}
                                             />
                                             <button
                                                 type="button"
@@ -839,12 +838,10 @@ export default function OPPatientMedicalRecordSection({
                             <div className="flex items-center gap-2">
                                 <div className="flex-1">
                                     <label className="block text-[10px] font-bold text-slate-600 uppercase mb-0.5">Medicine Name</label>
-                                    <input
-                                        type="text"
+                                    <GenericMedicineSelect
                                         value={newMedName}
-                                        onChange={(e) => setNewMedName(e.target.value)}
-                                        placeholder="Medicine (e.g. Tab Metformin)"
-                                        className="w-full px-2 py-1 bg-white border border-slate-300 rounded-none text-xs text-slate-800 focus:outline-none focus:border-teal-600 shadow-2xs"
+                                        onChange={setNewMedName}
+                                        placeholder="Select generic name or type medicine..."
                                     />
                                 </div>
                                 <div className="w-28 shrink-0">

@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useMemo } from 'react';
 import { RefreshCw, LogOut, Stethoscope, Shield, User, ArrowLeft, Calendar } from 'lucide-react';
-import { formatDate } from '@/lib/utils/format';
+import { getHospitalCurrentTime, getHospitalFormattedDate } from '@/lib/utils/time';
 import { useRouter, usePathname } from 'next/navigation';
 import Link from 'next/link';
 import { authService, AuthUser } from '@/lib/services/auth.service';
@@ -25,6 +25,7 @@ export default function StandardHeader({
     const pathname = usePathname();
     const isDashboardPage = pathname === '/dashboard';
     const [currentTime, setCurrentTime] = useState(new Date());
+    const [timeTick, setTimeTick] = useState(0);
     const [isMounted, setIsMounted] = useState(false);
     const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
     useEffect(() => {
@@ -50,10 +51,34 @@ export default function StandardHeader({
                 })
                 .catch(() => { });
         }
+        // Sync Hospital Timezone & Clinical Clock Configuration once per 5 minutes
+        const lastTimeSync = typeof window !== 'undefined' ? sessionStorage.getItem('last_hospital_time_sync') : null;
+        if (!lastTimeSync || now - parseInt(lastTimeSync, 10) > 300000) {
+            fetch('/api/admin/hospital-settings')
+                .then(res => res.json())
+                .then(res => {
+                    const ts = res?.data?.time_settings;
+                    if (res?.success && ts) {
+                        try {
+                            if (ts.timezone) localStorage.setItem('hospital_timezone', ts.timezone);
+                            if (ts.timeFormat) localStorage.setItem('hospital_time_format', ts.timeFormat);
+                            if (ts.dateFormat) localStorage.setItem('hospital_date_format', ts.dateFormat);
+                            sessionStorage.setItem('last_hospital_time_sync', String(Date.now()));
+                            setTimeTick(t => t + 1);
+                        } catch { }
+                    }
+                })
+                .catch(() => { });
+        }
+        const handleTimeConfigUpdated = () => setTimeTick(t => t + 1);
+        window.addEventListener('hospital-time-config-updated', handleTimeConfigUpdated);
         const timer = setInterval(() => {
             setCurrentTime(new Date());
         }, 10000);
-        return () => clearInterval(timer);
+        return () => {
+            clearInterval(timer);
+            window.removeEventListener('hospital-time-config-updated', handleTimeConfigUpdated);
+        };
     }, []);
     const userDisplay = useMemo(() => {
         if (!currentUser) return null;
@@ -84,12 +109,14 @@ export default function StandardHeader({
         }
         return { name, roleBadge, isDoc, isAdm };
     }, [currentUser]);
-    const formatTime = (date: Date) =>
-        date.toLocaleTimeString('en-IN', {
-            hour: '2-digit',
-            minute: '2-digit',
-            hour12: true,
-        });
+    const formatTime = (date: Date) => {
+        void timeTick;
+        return getHospitalCurrentTime(date);
+    };
+    const formatHeaderDate = (date: Date) => {
+        void timeTick;
+        return getHospitalFormattedDate(date);
+    };
 
     const handleLogout = async () => {
         await authService.logout();
@@ -135,7 +162,7 @@ export default function StandardHeader({
                 {isMounted && (
                     <div className="hidden lg:flex items-center gap-1.5 px-2.5 py-1 bg-slate-50 border border-slate-200/80 rounded-lg text-[11px] text-slate-600 font-semibold font-mono">
                         <Calendar size={12} className="text-teal-700 shrink-0" />
-                        <span>{formatTime(currentTime)} • {currentTime.toLocaleDateString('en-GB')}</span>
+                        <span>{formatTime(currentTime)} • {formatHeaderDate(currentTime)}</span>
                     </div>
                 )}
 

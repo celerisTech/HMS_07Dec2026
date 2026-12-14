@@ -8,8 +8,9 @@ import {
     Building2, AlertTriangle, ShieldAlert, FileText, MessageSquare,
     UserPlus, Receipt, Calendar, Home as HomeIcon, PanelLeftClose, PanelLeftOpen,
     IndianRupee, ClipboardList, Search, TrendingUp, CheckCircle2, XCircle,
-    Download, Printer
+    Download, Printer, Clock
 } from 'lucide-react';
+import { toast } from 'sonner';
 import DashboardSkeleton from '@/app/components/dashboard/DashboardSkeleton';
 import { DashboardBarChart, DashboardDonutChart } from '@/app/components/dashboard/DashboardCharts';
 import StandardHeader from '@/app/components/StandardHeader';
@@ -117,7 +118,9 @@ interface SessionUser {
     role: string;
     privilege: any;
     branch?: string | null;
+    employeeId?: string | null;
     doctorInfo?: {
+        id?: string;
         firstName?: string;
         lastName?: string;
         specialization?: string | null;
@@ -131,6 +134,9 @@ export default function Home() {
     const [analyticsLoading, setAnalyticsLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
     const [pendingOrders, setPendingOrders] = useState<Record<string, unknown>[]>([]);
+    const [invQueueCount, setInvQueueCount] = useState<number | null>(null);
+    const [doctorOpVisitCount, setDoctorOpVisitCount] = useState<number | null>(null);
+    const [approvingDischargeId, setApprovingDischargeId] = useState<string | null>(null);
     const [dateFilterType, setDateFilterType] = useState<'single' | 'range'>('single');
     const [selectedDate, setSelectedDate] = useState(() => {
         const d = new Date();
@@ -236,8 +242,8 @@ export default function Home() {
         if (!silent) setRefreshing(true);
         try {
             const query = dateFilterType === 'range'
-                ? { startDate, endDate }
-                : { date: selectedDate };
+                ? { startDate, endDate, fresh: true }
+                : { date: selectedDate, fresh: true };
             const data = await dashboardService.getAnalytics(query);
             if (data) {
                 setAnalytics(data as any);
@@ -283,7 +289,7 @@ export default function Home() {
         fetchAnalytics(!!cached && dateFilterType === 'single');
 
         const fetchPendingOrders = () => {
-            fetch('/api/ip/admission-orders?status=PENDING&limit=5')
+            fetch('/api/ip/admission-orders?status=PENDING&limit=5', { cache: 'no-store' })
                 .then(r => r.json())
                 .then(d => {
                     if (d.success && Array.isArray(d.data)) {
@@ -292,32 +298,128 @@ export default function Home() {
                 })
                 .catch(() => {});
         };
+        const fetchInvQueueCount = () => {
+            fetch('/api/billing/investigations?fresh=true', { cache: 'no-store' })
+                .then(r => r.json())
+                .then(d => {
+                    const q = d?.data?.queue ?? d?.queue;
+                    if (d?.success && Array.isArray(q)) {
+                        setInvQueueCount(q.length);
+                    }
+                })
+                .catch(() => {});
+        };
+        const fetchDoctorOpCount = () => {
+            const docId = session?.doctorInfo?.id || session?.employeeId;
+            if (!isDoctor || !docId) return;
+            const qParams = new URLSearchParams({ doctorId: docId, limit: '1', fresh: 'true' });
+            if (dateFilterType === 'range' && startDate && endDate) {
+                qParams.set('startDate', startDate);
+                qParams.set('endDate', endDate);
+            } else if (selectedDate) {
+                qParams.set('date', selectedDate);
+            }
+            fetch(`/api/op/visits?${qParams.toString()}`, { cache: 'no-store' })
+                .then(r => r.json())
+                .then(d => {
+                    if (d?.success) {
+                        const total = d?.pagination?.total ?? (Array.isArray(d?.data) ? d.data.length : 0);
+                        setDoctorOpVisitCount(Number(total || 0));
+                    }
+                })
+                .catch(() => {});
+        };
         fetchPendingOrders();
+        fetchInvQueueCount();
+        fetchDoctorOpCount();
 
-        // Visibility-aware polling: pause background polling when tab is hidden
-        const refreshInterval = setInterval(() => {
-            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        // Live polling every 4s (when tab is visible) + immediate refresh on focus/visibility
+        const refreshAllCounts = () => {
             fetchAnalytics(true);
             fetchPendingOrders();
-        }, 30000);
+            fetchInvQueueCount();
+            fetchDoctorOpCount();
+        };
+
+        const refreshInterval = setInterval(() => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+            refreshAllCounts();
+        }, 4000);
 
         const handleVisibility = () => {
             if (document.visibilityState === 'visible') {
-                fetchAnalytics(true);
-                fetchPendingOrders();
+                refreshAllCounts();
             }
         };
+        const handleFocus = () => {
+            refreshAllCounts();
+        };
         document.addEventListener('visibilitychange', handleVisibility);
+        window.addEventListener('focus', handleFocus);
 
         return () => {
             clearInterval(refreshInterval);
             document.removeEventListener('visibilitychange', handleVisibility);
+            window.removeEventListener('focus', handleFocus);
         };
-    }, [dateFilterType, selectedDate, startDate, endDate, fetchAnalytics]);
+    }, [dateFilterType, selectedDate, startDate, endDate, fetchAnalytics, isDoctor, session?.doctorInfo?.id, session?.employeeId]);
+
+    const handleApproveDischarge = async (admissionId: string, patientName: string) => {
+        setApprovingDischargeId(admissionId);
+        try {
+            const res = await fetch(`/api/ip/admissions/${admissionId}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    status: 'discharged',
+                    dischargeDate: new Date().toISOString(),
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                toast.error(data?.error || 'Failed to approve discharge');
+                return;
+            }
+            toast.success(`Discharge approved for ${patientName}`);
+            fetchAnalytics(true);
+        } catch {
+            toast.error('Failed to approve discharge');
+        } finally {
+            setApprovingDischargeId(null);
+        }
+    };
 
     // Grouped Left Sidebar Navigation (filtered by role permissions)
     const groupedSidebarSections = useMemo(() => {
-        const sections = [
+        const sc = (analytics as any)?.sidebarCounts;
+        const opActiveCount = isDoctor && doctorOpVisitCount !== null
+            ? doctorOpVisitCount
+            : Number(sc?.manageOp ?? (
+                (Number(analytics?.appointmentStats?.checkedIn || 0) +
+                Number(analytics?.appointmentStats?.scheduled || 0)) ||
+                Number(analytics?.billCounts?.opBills || 0)
+            ));
+        const ipActiveCount =
+            Number(sc?.inPatientServices ?? analytics?.ipStats?.admitted ?? 0);
+        const invBillingCount = invQueueCount ?? 0;
+        const ipBillingCount = Number(sc?.ipBilling ?? analytics?.ipStats?.admitted ?? 0);
+        const pendingLabCount = Number(sc?.diagnostics ?? analytics?.labStats?.pending ?? 0);
+        const pendingBillCount = Number(sc?.cashier ?? analytics?.billCounts?.pending ?? 0);
+        const activeFlowCount = Number(sc?.patientFlow ?? analytics?.patientFlow?.activePatients ?? 0);
+
+        const sections: {
+            title: string;
+            items: {
+                id: string;
+                label: string;
+                href: string;
+                icon: any;
+                allowed: boolean;
+                color: string;
+                badge?: number;
+                badgeClass?: string;
+            }[];
+        }[] = [
             {
                 title: 'Overview',
                 items: [
@@ -328,20 +430,21 @@ export default function Home() {
                 title: 'Outpatient (OP)',
                 items: [
                     {
-                        id: 'manage_op',
-                        label: 'Manage OP Visits',
-                        href: hasManageOPAccess ? '/op/visits?returnUrl=/dashboard' : canRegisterOP ? '/op/register?returnUrl=/dashboard' : '/appointments',
-                        icon: Stethoscope,
-                        allowed: Boolean(hasManageOPAccess || canRegisterOP || hasAppointmentsAccess),
-                        color: 'text-sky-400',
-                    },
-                    {
                         id: 'patients',
                         label: 'Patient Management',
-                        href: hasPatientsAccess ? '/patients' : '/patients/new?returnUrl=/dashboard',
+                        href: (canRegisterPatient || (isReceptionist && !isNurse)) ? '/patients/new' : '/patients',
                         icon: ClipboardList,
                         allowed: Boolean(hasPatientsAccess || canRegisterPatient),
                         color: 'text-blue-400',
+                    },
+                    {
+                        id: 'manage_op',
+                        label: 'Manage OP Visits',
+                        href: canRegisterOP ? '/op/register' : hasManageOPAccess ? '/op/visits?returnUrl=/dashboard' : '/appointments',
+                        icon: Stethoscope,
+                        allowed: Boolean(hasManageOPAccess || canRegisterOP || hasAppointmentsAccess),
+                        color: 'text-sky-400',
+                        badge: opActiveCount,
                     },
                 ],
             },
@@ -351,10 +454,13 @@ export default function Home() {
                     {
                         id: 'ip_dashboard',
                         label: 'In Patient Services',
-                        href: hasIPAccess ? '/ip/dashboard' : '/ip/dashboard?tab=wards',
+                        href: (isReceptionist && !isNurse)
+                            ? '/ip/admissions/new?returnUrl=/dashboard'
+                            : hasIPAccess ? '/ip/dashboard' : '/ip/dashboard?tab=wards',
                         icon: Building2,
                         allowed: Boolean(hasIPAccess || hasWardsAccess),
                         color: 'text-indigo-300',
+                        badge: ipActiveCount,
                     },
                     { id: 'consultant_visits', label: 'Consultant Visitings', href: '/ip/consultant-visits', icon: Stethoscope, allowed: Boolean(hasConsultantVisitsAccess), color: 'text-emerald-400' },
                 ],
@@ -362,10 +468,11 @@ export default function Home() {
             {
                 title: 'Billing & Diagnostics',
                 items: [
-                    { id: 'investigation_billing', label: 'Investigation Billing', href: '/billing/investigation?returnUrl=/dashboard', icon: Receipt, allowed: Boolean(hasInvestigationBillingAccess), color: 'text-teal-400' },
-                    { id: 'ip_billing', label: 'IP Billing', href: '/billing/investigation?type=IP&returnUrl=/dashboard', icon: IndianRupee, allowed: Boolean(hasIPBillingAccess), color: 'text-indigo-400' },
-                    { id: 'cashier', label: 'Cashier & Billing', href: '/cashier', icon: Receipt, allowed: Boolean(hasCashierAccess), color: 'text-amber-400' },
-                    { id: 'diagnostics', label: 'Diagnostics & Lab', href: '/diagnostics', icon: FlaskConical, allowed: Boolean(hasDiagnosticsAccess), color: 'text-teal-300' },
+                    { id: 'investigation_billing', label: 'Investigation Billing', href: '/billing/investigation?returnUrl=/dashboard', icon: Receipt, allowed: Boolean(hasInvestigationBillingAccess), color: 'text-teal-400', badge: invBillingCount },
+                    { id: 'ip_billing', label: 'IP Billing', href: '/billing/investigation?type=IP&returnUrl=/dashboard', icon: IndianRupee, allowed: Boolean(hasIPBillingAccess), color: 'text-indigo-400', badge: ipBillingCount },
+                    { id: 'cashier', label: 'Cashier & Billing', href: '/cashier', icon: Receipt, allowed: Boolean(hasCashierAccess), color: 'text-amber-400', badge: pendingBillCount },
+                    { id: 'daily_expenses', label: 'Daily Expenses', href: isAdmin ? '/op/daily-collection#daily-expenses' : '/op/expenses', icon: IndianRupee, allowed: Boolean(isAdmin || isReceptionist), color: 'text-rose-400' },
+                    { id: 'diagnostics', label: 'Diagnostics & Lab', href: '/diagnostics', icon: FlaskConical, allowed: Boolean(hasDiagnosticsAccess), color: 'text-teal-300', badge: pendingLabCount },
                     { id: 'packages', label: 'Medical Packages', href: '/packages', icon: Package, allowed: Boolean(hasPackagesAccess), color: 'text-violet-400' },
                 ],
             },
@@ -374,7 +481,7 @@ export default function Home() {
                 items: [
                     { id: 'stock', label: 'Stock & Inventory', href: '/inventory/stock', icon: Boxes, allowed: Boolean(hasStockAccess), color: 'text-emerald-400' },
                     { id: 'assets', label: 'Asset Management', href: '/admin/assets', icon: Boxes, allowed: Boolean(hasAssetsAccess), color: 'text-amber-400' },
-                    { id: 'flow', label: 'Patient Flow', href: '/dashboard/flow', icon: Workflow, allowed: Boolean(hasFlowAccess), color: 'text-sky-400' },
+                    { id: 'flow', label: 'Patient Flow', href: '/dashboard/flow', icon: Workflow, allowed: Boolean(hasFlowAccess), color: 'text-sky-400', badge: activeFlowCount },
                     { id: 'staff', label: 'Staff & HR Management', href: '/users', icon: Users, allowed: Boolean(hasStaffManagementAccess), color: 'text-purple-400' },
                     { id: 'quality', label: 'Quality & Incidents', href: '/quality/incidents', icon: AlertTriangle, allowed: Boolean(hasQualityAccess), color: 'text-rose-400' },
                     { id: 'infection', label: 'Infection Control', href: '/infection-control', icon: ShieldAlert, allowed: Boolean(hasInfectionControlAccess), color: 'text-rose-300' },
@@ -398,7 +505,8 @@ export default function Home() {
         hasInvestigationBillingAccess, hasIPBillingAccess, hasDailyCollectionAccess,
         hasCashierAccess, hasDiagnosticsAccess, hasStockAccess, hasAssetsAccess,
         hasPackagesAccess, hasFlowAccess, hasStaffManagementAccess, hasQualityAccess,
-        hasInfectionControlAccess, hasGovernanceAccess, hasGrievancesAccess, hasSettingsAccess
+        hasInfectionControlAccess, hasGovernanceAccess, hasGrievancesAccess, hasSettingsAccess,
+        isAdmin, isReceptionist, isNurse, isDoctor, doctorOpVisitCount, analytics, pendingOrders, invQueueCount
     ]);
 
     const frequentNavItems = useMemo(() => {
@@ -532,20 +640,33 @@ export default function Home() {
                                 {sec.items.map((item) => {
                                     const Icon = item.icon;
                                     const isActive = item.id === 'dashboard';
+                                    const badgeCount = typeof item.badge === 'number' && item.badge > 0 ? item.badge : 0;
                                     return (
                                         <Link
                                             key={item.id}
                                             href={item.href}
-                                            title={item.label}
+                                            title={badgeCount > 0 ? `${item.label} (${badgeCount})` : item.label}
                                             className={`flex items-center gap-2.5 px-2.5 py-2 rounded-none text-xs font-semibold transition-all ${
                                                 isActive
                                                     ? 'bg-teal-50 text-teal-900 border-l-2 border-teal-700'
                                                     : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
                                             } ${sidebarExpanded ? '' : 'justify-center'}`}
                                         >
-                                            <Icon size={16} className={`shrink-0 ${isActive ? 'text-teal-700' : 'text-slate-500'}`} />
+                                            <span className="relative shrink-0">
+                                                <Icon size={16} className={isActive ? 'text-teal-700' : 'text-slate-500'} />
+                                                {!sidebarExpanded && badgeCount > 0 && (
+                                                    <span className="absolute -top-1.5 -right-2 min-w-[14px] h-[14px] px-0.5 rounded-full bg-teal-700 text-white text-[9px] font-bold flex items-center justify-center leading-none">
+                                                        {badgeCount > 99 ? '99+' : badgeCount}
+                                                    </span>
+                                                )}
+                                            </span>
                                             {sidebarExpanded && (
                                                 <span className="truncate flex-1">{item.label}</span>
+                                            )}
+                                            {sidebarExpanded && badgeCount > 0 && (
+                                                <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold leading-none shrink-0 ${item.badgeClass || 'bg-teal-50 text-teal-800 border border-teal-200'}`}>
+                                                    {badgeCount > 99 ? '99+' : badgeCount}
+                                                </span>
                                             )}
                                             {sidebarExpanded && !isActive && (
                                                 <ChevronRight size={12} className="text-slate-400 shrink-0" />
@@ -922,15 +1043,23 @@ export default function Home() {
                             </>
                         ) : activeDashTab === 'overview' && isDoctor ? (
                             <>
-                                {/* Doctor-Focused 4-Card Clinical KPIs (No Revenue / Collection / Bed Occupancy) */}
+                                {/* Doctor-Focused 3-Card Clinical KPIs + IP Discharge Approval Queue */}
                                 {(() => {
-                                    const labTotal = analytics?.labStats?.total ?? billCounts.labOrders;
-                                    const labPending = analytics?.labStats?.pending ?? Math.max(0, labTotal - billCounts.completed);
-                                    const labCompleted = analytics?.labStats?.completed ?? billCounts.completed;
+                                    const activeIpPatients = Number(
+                                        (analytics as any)?.sidebarCounts?.inPatientServices ??
+                                        analytics?.occupancy?.occupiedBeds ??
+                                        0
+                                    );
+                                    const opVisitCount = doctorOpVisitCount !== null
+                                        ? doctorOpVisitCount
+                                        : (kpis.newPatients + kpis.returningPatients);
+                                    const dischargePendingList: any[] = Array.isArray((analytics as any)?.dischargePendingAdmissions)
+                                        ? (analytics as any).dischargePendingAdmissions
+                                        : [];
 
                                     return (
                                         <>
-                                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                                                 <Link
                                                     href="/op/visits"
                                                     className="bg-white border border-slate-200 hover:border-teal-400 rounded p-3.5 shadow-2xs hover:shadow-md transition-all group"
@@ -942,9 +1071,9 @@ export default function Home() {
                                                         </span>
                                                     </div>
                                                     <p className="text-2xl font-black text-slate-900 font-mono group-hover:text-teal-700 transition-colors">
-                                                        {kpis.newPatients + kpis.returningPatients}
+                                                        {opVisitCount}
                                                     </p>
-                                                    <p className="text-[10px] text-slate-500 mt-0.5">Outpatient visits on selected date</p>
+                                                    <p className="text-[10px] text-slate-500 mt-0.5">Your appointed OP patients</p>
                                                 </Link>
 
                                                 <Link
@@ -952,78 +1081,129 @@ export default function Home() {
                                                     className="bg-white border border-slate-200 hover:border-indigo-400 rounded p-3.5 shadow-2xs hover:shadow-md transition-all group"
                                                 >
                                                     <div className="flex items-center justify-between mb-1.5">
-                                                        <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">IP Admissions</span>
+                                                        <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">IP Patients</span>
                                                         <span className="w-7 h-7 rounded bg-indigo-50 text-indigo-600 flex items-center justify-center">
                                                             <Bed size={14} />
                                                         </span>
                                                     </div>
                                                     <p className="text-2xl font-black text-slate-900 font-mono group-hover:text-indigo-700 transition-colors">
-                                                        {analytics?.patientFlow?.todayAdmissions ?? 0}
+                                                        {activeIpPatients}
                                                     </p>
                                                     <p className="text-[10px] text-slate-500 mt-0.5">
-                                                        {analytics?.patientFlow?.activePatients ?? 0} active inpatients
+                                                        Active inpatients ({analytics?.patientFlow?.todayAdmissions ?? 0} admitted today)
                                                     </p>
                                                 </Link>
 
-                                                <div className="bg-white border border-slate-200 rounded p-3.5 shadow-2xs">
-                                                    <div className="flex items-center justify-between mb-1.5">
-                                                        <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">Lab &amp; Scans</span>
-                                                        <span className="w-7 h-7 rounded bg-sky-50 text-sky-600 flex items-center justify-center">
-                                                            <FlaskConical size={14} />
-                                                        </span>
-                                                    </div>
-                                                    <p className="text-2xl font-black text-slate-900 font-mono">
-                                                        {labTotal}
-                                                    </p>
-                                                    <p className="text-[10px] text-slate-500 mt-0.5">{labCompleted} completed · {labPending} pending</p>
-                                                </div>
-
-                                                <Link
-                                                    href="/ip/dashboard?tab=history"
-                                                    className="bg-white border border-slate-200 hover:border-emerald-400 rounded p-3.5 shadow-2xs hover:shadow-md transition-all group"
+                                                <a
+                                                    href="#doctor-discharge-approval"
+                                                    className="bg-white border border-slate-200 hover:border-amber-400 rounded p-3.5 shadow-2xs hover:shadow-md transition-all group"
                                                 >
                                                     <div className="flex items-center justify-between mb-1.5">
-                                                        <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">IP Discharges</span>
-                                                        <span className="w-7 h-7 rounded bg-emerald-50 text-emerald-700 flex items-center justify-center">
-                                                            <CheckCircle2 size={14} />
+                                                        <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">IP Discharge Pending</span>
+                                                        <span className="w-7 h-7 rounded bg-amber-50 text-amber-700 flex items-center justify-center">
+                                                            <Clock size={14} />
                                                         </span>
                                                     </div>
-                                                    <p className="text-2xl font-black text-emerald-700 font-mono">
-                                                        {analytics?.patientFlow?.todayDischarges ?? 0}
+                                                    <p className="text-2xl font-black text-amber-700 font-mono">
+                                                        {dischargePendingList.length}
                                                     </p>
-                                                    <p className="text-[10px] text-slate-500 mt-0.5">Discharged on selected date</p>
-                                                </Link>
+                                                    <p className="text-[10px] text-slate-500 mt-0.5">Nurse-initiated discharge approvals</p>
+                                                </a>
                                             </div>
 
-                                            {/* Doctor Clinical Analytics Charts + Daily Clinical Counters */}
+                                            {/* IP Discharge Approval Screen + Daily Clinical Counters */}
                                             <div className="flex flex-col xl:flex-row gap-4 items-stretch">
-                                                <div className="flex-1 min-w-0 grid grid-cols-1 md:grid-cols-3 gap-4">
-                                                    <div className="bg-white border border-slate-200 rounded-none p-4 shadow-2xs">
-                                                        <div className="flex items-center justify-between mb-3">
-                                                            <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-wide">Top 5 Tests</h3>
-                                                            <span className="text-[10px] font-semibold text-slate-400">Diagnostics</span>
+                                                <div
+                                                    id="doctor-discharge-approval"
+                                                    className="flex-1 min-w-0 bg-white border border-slate-200 rounded-none p-4 shadow-2xs flex flex-col"
+                                                >
+                                                    <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-100">
+                                                        <div className="flex items-center gap-2">
+                                                            <Clock size={15} className="text-amber-600" />
+                                                            <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-wide">
+                                                                IP Discharge Pending — Doctor Approval
+                                                            </h3>
+                                                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-50 text-teal-800 border border-teal-200">
+                                                                {dischargePendingList.length}
+                                                            </span>
                                                         </div>
-                                                        <DashboardDonutChart items={analytics?.topTests || []} centerLabel="Tests" />
+                                                        <Link
+                                                            href="/ip/dashboard"
+                                                            className="text-[11px] font-bold text-teal-700 hover:underline"
+                                                        >
+                                                            View All Inpatients &rarr;
+                                                        </Link>
                                                     </div>
 
-                                                    <div className="bg-white border border-slate-200 rounded-none p-4 shadow-2xs">
-                                                        <div className="flex items-center justify-between mb-3">
-                                                            <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-wide">Top 5 Medicines</h3>
-                                                            <span className="text-[10px] font-semibold text-slate-400">Prescribed</span>
+                                                    {dischargePendingList.length === 0 ? (
+                                                        <div className="flex-1 flex flex-col items-center justify-center py-8 text-center text-slate-400">
+                                                            <CheckCircle2 size={24} className="text-emerald-500 mb-2" />
+                                                            <p className="text-xs font-semibold text-slate-600">No nurse-initiated discharge requests pending approval</p>
+                                                            <p className="text-[11px] text-slate-400 mt-0.5">When a nurse initiates a patient discharge, it will appear here for your approval.</p>
                                                         </div>
-                                                        <DashboardDonutChart items={analytics?.topMedicines || []} centerLabel="Meds" />
-                                                    </div>
-
-                                                    <div className="bg-white border border-slate-200 rounded-none p-4 shadow-2xs">
-                                                        <div className="flex items-center justify-between mb-3">
-                                                            <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-wide">Tests by Category</h3>
-                                                            <span className="text-[10px] font-semibold text-slate-400">Volume</span>
+                                                    ) : (
+                                                        <div className="overflow-x-auto">
+                                                            <table className="w-full text-left border-collapse text-xs">
+                                                                <thead>
+                                                                    <tr className="border-b border-slate-200 text-[10px] font-bold uppercase text-slate-500 bg-slate-50">
+                                                                        <th className="py-2 px-2.5">Patient</th>
+                                                                        <th className="py-2 px-2.5">Ward / Bed</th>
+                                                                        <th className="py-2 px-2.5">Initiated By</th>
+                                                                        <th className="py-2 px-2.5">Diagnosis</th>
+                                                                        <th className="py-2 px-2.5 text-right">Action</th>
+                                                                    </tr>
+                                                                </thead>
+                                                                <tbody className="divide-y divide-slate-100">
+                                                                    {dischargePendingList.map((adm) => {
+                                                                        const match = String(adm.notes || '').match(/\[DISCHARGE_PENDING:([^|\]]+)(?:\|([^\]]+))?\]/);
+                                                                        const requestedBy = match?.[1] || 'Staff Nurse';
+                                                                        const requestedAt = match?.[2] ? new Date(match[2]).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+                                                                        const patientName = `${adm.patient?.firstName || ''} ${adm.patient?.lastName || ''}`.trim() || 'Patient';
+                                                                        const cleanDiag = String(adm.diagnosis || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+                                                                        return (
+                                                                            <tr key={adm.id} className="hover:bg-slate-50">
+                                                                                <td className="py-2.5 px-2.5">
+                                                                                    <div className="font-bold text-slate-900">{patientName}</div>
+                                                                                    <div className="text-[10px] font-mono text-slate-500">
+                                                                                        {adm.patient?.patientId || adm.admissionNumber} · {adm.patient?.age || '-'}Y {adm.patient?.gender?.[0] || ''}
+                                                                                    </div>
+                                                                                </td>
+                                                                                <td className="py-2.5 px-2.5 text-slate-700 font-medium">
+                                                                                    <div>{adm.ward?.wardName || 'Ward'}</div>
+                                                                                    <div className="text-[10px] font-mono text-slate-500">{adm.roomNumber || '-'} · {adm.bedNumber || '-'}</div>
+                                                                                </td>
+                                                                                <td className="py-2.5 px-2.5">
+                                                                                    <div className="font-semibold text-amber-800">{requestedBy}</div>
+                                                                                    {requestedAt && <div className="text-[10px] text-slate-500">{requestedAt}</div>}
+                                                                                </td>
+                                                                                <td className="py-2.5 px-2.5 max-w-[200px] truncate text-slate-600" title={cleanDiag}>
+                                                                                    {cleanDiag || '-'}
+                                                                                </td>
+                                                                                <td className="py-2.5 px-2.5 text-right whitespace-nowrap">
+                                                                                    <div className="inline-flex items-center gap-1.5">
+                                                                                        <Link
+                                                                                            href={`/ip/admissions/${adm.id}?tab=discharge&returnUrl=/dashboard`}
+                                                                                            className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-[11px] font-bold transition-colors"
+                                                                                        >
+                                                                                            Review
+                                                                                        </Link>
+                                                                                        <button
+                                                                                            type="button"
+                                                                                            disabled={approvingDischargeId === adm.id}
+                                                                                            onClick={() => handleApproveDischarge(adm.id, patientName)}
+                                                                                            className="px-2.5 py-1 bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white rounded text-[11px] font-bold transition-colors cursor-pointer"
+                                                                                        >
+                                                                                            {approvingDischargeId === adm.id ? 'Approving...' : 'Approve'}
+                                                                                        </button>
+                                                                                    </div>
+                                                                                </td>
+                                                                            </tr>
+                                                                        );
+                                                                    })}
+                                                                </tbody>
+                                                            </table>
                                                         </div>
-                                                        <DashboardBarChart
-                                                            items={analytics?.labByCategory || []}
-                                                            emptyText="No lab categories recorded"
-                                                        />
-                                                    </div>
+                                                    )}
                                                 </div>
 
                                                 <div className="w-full xl:w-52 shrink-0 bg-white border border-slate-200 rounded-none p-3.5 shadow-2xs flex flex-col justify-between gap-3">
@@ -1034,26 +1214,16 @@ export default function Home() {
                                                         <div className="grid grid-cols-2 xl:grid-cols-1 gap-2">
                                                             <Link href="/op/visits" className="flex items-center justify-between p-2 rounded-none bg-slate-50 hover:bg-teal-50 border border-slate-100 transition-colors">
                                                                 <span className="text-[11px] font-semibold text-slate-700">OP Visits</span>
-                                                                <span className="text-sm font-black font-mono text-teal-700">{billCounts.opBills}</span>
+                                                                <span className="text-sm font-black font-mono text-teal-700">{opVisitCount}</span>
                                                             </Link>
                                                             <Link href="/ip/dashboard" className="flex items-center justify-between p-2 rounded-none bg-slate-50 hover:bg-indigo-50 border border-slate-100 transition-colors">
-                                                                <span className="text-[11px] font-semibold text-slate-700">IP Admissions</span>
-                                                                <span className="text-sm font-black font-mono text-indigo-700">{analytics?.patientFlow?.todayAdmissions ?? 0}</span>
+                                                                <span className="text-[11px] font-semibold text-slate-700">IP Patients</span>
+                                                                <span className="text-sm font-black font-mono text-indigo-700">{activeIpPatients}</span>
                                                             </Link>
-                                                            <div className="flex items-center justify-between p-2 rounded-none bg-slate-50 border border-slate-100">
-                                                                <span className="text-[11px] font-semibold text-slate-700">Lab Orders</span>
-                                                                <span className="text-sm font-black font-mono text-sky-700">{labTotal}</span>
-                                                            </div>
-                                                            <div className="flex items-center justify-between p-2 rounded-none bg-emerald-50/70 border border-emerald-200/60">
-                                                                <span className="text-[11px] font-semibold text-emerald-900 flex items-center gap-1">
-                                                                    <CheckCircle2 size={11} /> Done Labs
-                                                                </span>
-                                                                <span className="text-sm font-black font-mono text-emerald-700">{labCompleted}</span>
-                                                            </div>
-                                                            <div className="flex items-center justify-between p-2 rounded-none bg-amber-50/70 border border-amber-200/60">
-                                                                <span className="text-[11px] font-semibold text-amber-900">Pending Labs</span>
-                                                                <span className="text-sm font-black font-mono text-amber-700">{labPending}</span>
-                                                            </div>
+                                                            <a href="#doctor-discharge-approval" className="flex items-center justify-between p-2 rounded-none bg-amber-50/70 hover:bg-amber-100/70 border border-amber-200/60 transition-colors">
+                                                                <span className="text-[11px] font-semibold text-amber-900">Discharge Pending</span>
+                                                                <span className="text-sm font-black font-mono text-amber-700">{dischargePendingList.length}</span>
+                                                            </a>
                                                         </div>
                                                     </div>
 
@@ -1073,8 +1243,8 @@ export default function Home() {
                             </>
                         ) : activeDashTab === 'overview' ? (
                             <>
-                                {/* Simple 4-Card Hospital Summary KPIs */}
-                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                                {/* Simple Hospital Summary KPIs */}
+                                <div className={`grid grid-cols-1 sm:grid-cols-2 ${isReceptionist ? 'lg:grid-cols-2' : 'lg:grid-cols-4'} gap-3.5`}>
                                     <Link
                                         href="/op/visits"
                                         className="bg-white border border-slate-200 hover:border-teal-400 rounded p-3.5 shadow-2xs hover:shadow-md transition-all group"
@@ -1102,89 +1272,115 @@ export default function Home() {
                                             </span>
                                         </div>
                                         <p className="text-2xl font-black text-slate-900 font-mono group-hover:text-indigo-700 transition-colors">
-                                            {analytics?.patientFlow?.todayAdmissions ?? 0}
+                                            {Number((analytics as any)?.sidebarCounts?.inPatientServices ?? analytics?.occupancy?.occupiedBeds ?? 0)}
                                         </p>
                                         <p className="text-[10px] text-slate-500 mt-0.5">
                                             {analytics?.occupancy?.occupiedBeds ?? 0}/{analytics?.occupancy?.totalBeds ?? 0} beds occupied ({analytics?.occupancy?.occupancyRate ?? 0}%)
                                         </p>
                                     </Link>
 
-                                    <Link
-                                        href="/diagnostics"
-                                        className="bg-white border border-slate-200 hover:border-sky-400 rounded p-3.5 shadow-2xs hover:shadow-md transition-all group"
-                                    >
-                                        <div className="flex items-center justify-between mb-1.5">
-                                            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">Lab &amp; Scans</span>
-                                            <span className="w-7 h-7 rounded bg-sky-50 text-sky-600 flex items-center justify-center">
-                                                <FlaskConical size={14} />
-                                            </span>
-                                        </div>
-                                        <p className="text-2xl font-black text-slate-900 font-mono group-hover:text-sky-700 transition-colors">
-                                            {billCounts.labOrders}
-                                        </p>
-                                        <p className="text-[10px] text-slate-500 mt-0.5">{billCounts.completed} completed</p>
-                                    </Link>
+                                    {!isReceptionist && (
+                                        <Link
+                                            href="/diagnostics"
+                                            className="bg-white border border-slate-200 hover:border-sky-400 rounded p-3.5 shadow-2xs hover:shadow-md transition-all group"
+                                        >
+                                            <div className="flex items-center justify-between mb-1.5">
+                                                <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">Lab &amp; Scans</span>
+                                                <span className="w-7 h-7 rounded bg-sky-50 text-sky-600 flex items-center justify-center">
+                                                    <FlaskConical size={14} />
+                                                </span>
+                                            </div>
+                                            <p className="text-2xl font-black text-slate-900 font-mono group-hover:text-sky-700 transition-colors">
+                                                {billCounts.labOrders}
+                                            </p>
+                                            <p className="text-[10px] text-slate-500 mt-0.5">{billCounts.completed} completed</p>
+                                        </Link>
+                                    )}
 
-                                    <Link
-                                        href="/op/daily-collection"
-                                        className="bg-white border border-slate-200 hover:border-emerald-400 rounded p-3.5 shadow-2xs hover:shadow-md transition-all group"
-                                    >
-                                        <div className="flex items-center justify-between mb-1.5">
-                                            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">Total Collection</span>
-                                            <span className="w-7 h-7 rounded bg-emerald-50 text-emerald-700 flex items-center justify-center">
-                                                <IndianRupee size={14} />
-                                            </span>
-                                        </div>
-                                        <p className="text-2xl font-black text-emerald-700 font-mono">
-                                            ₹{kpis.income.toLocaleString()}
-                                        </p>
-                                        <p className="text-[10px] text-slate-500 mt-0.5">OP, IP &amp; Lab revenue collected</p>
-                                    </Link>
+                                    {!isReceptionist && (
+                                        <Link
+                                            href="/op/daily-collection"
+                                            className="bg-white border border-slate-200 hover:border-emerald-400 rounded p-3.5 shadow-2xs hover:shadow-md transition-all group"
+                                        >
+                                            <div className="flex items-center justify-between mb-1.5">
+                                                <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">Total Collection</span>
+                                                <span className="w-7 h-7 rounded bg-emerald-50 text-emerald-700 flex items-center justify-center">
+                                                    <IndianRupee size={14} />
+                                                </span>
+                                            </div>
+                                            <p className="text-2xl font-black text-emerald-700 font-mono">
+                                                ₹{kpis.income.toLocaleString('en-IN')}
+                                            </p>
+                                            <p className="text-[10px] text-slate-500 mt-0.5">OP, IP &amp; Lab revenue collected</p>
+                                        </Link>
+                                    )}
                                 </div>
 
                                 {/* Analytics Grid + Right Live Activity Strip */}
                                 <div className="flex flex-col xl:flex-row gap-4 items-stretch">
                                     <div className="flex-1 min-w-0 space-y-4">
-                                        {/* Row 1: Top 5 Ranked Bars */}
-                                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                                            <div className="bg-white border border-slate-200 rounded-none p-4 shadow-2xs">
-                                                <div className="flex items-center justify-between mb-3">
-                                                    <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-wide">Top 5 Consultants</h3>
-                                                    <span className="text-[10px] font-semibold text-slate-400">By Visits</span>
+                                        {/* Row 1: Top 5 Ranked Bars (Hide Top 5 Tests, Top 5 Medicines & Income Breakdown for Receptionist) */}
+                                        {isReceptionist ? (
+                                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                                <div className="bg-white border border-slate-200 rounded-none p-4 shadow-2xs">
+                                                    <div className="flex items-center justify-between mb-3">
+                                                        <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-wide">Top 5 Consultants</h3>
+                                                        <span className="text-[10px] font-semibold text-slate-400">By Visits</span>
+                                                    </div>
+                                                    <DashboardDonutChart items={analytics?.topConsultants || []} centerLabel="Visits" />
                                                 </div>
-                                                <DashboardDonutChart items={analytics?.topConsultants || []} centerLabel="Visits" />
-                                            </div>
-                                            <div className="bg-white border border-slate-200 rounded-none p-4 shadow-2xs">
-                                                <div className="flex items-center justify-between mb-3">
-                                                    <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-wide">Top 5 Tests</h3>
-                                                    <span className="text-[10px] font-semibold text-slate-400">Diagnostics</span>
+                                                <div className="bg-white border border-slate-200 rounded-none p-4 shadow-2xs">
+                                                    <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-wide mb-2">Appointments</h3>
+                                                    <DashboardDonutChart items={apptPieData} centerLabel="Appts" />
                                                 </div>
-                                                <DashboardDonutChart items={analytics?.topTests || []} centerLabel="Tests" />
-                                            </div>
-                                            <div className="bg-white border border-slate-200 rounded-none p-4 shadow-2xs">
-                                                <div className="flex items-center justify-between mb-3">
-                                                    <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-wide">Top 5 Medicines</h3>
-                                                    <span className="text-[10px] font-semibold text-slate-400">Prescribed</span>
+                                                <div className="bg-white border border-slate-200 rounded-none p-4 shadow-2xs">
+                                                    <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-wide mb-2">IP &amp; Bed Stats</h3>
+                                                    <DashboardDonutChart items={ipPieData} centerLabel="Beds/IP" />
                                                 </div>
-                                                <DashboardDonutChart items={analytics?.topMedicines || []} centerLabel="Meds" />
                                             </div>
-                                        </div>
+                                        ) : (
+                                            <>
+                                                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                                    <div className="bg-white border border-slate-200 rounded-none p-4 shadow-2xs">
+                                                        <div className="flex items-center justify-between mb-3">
+                                                            <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-wide">Top 5 Consultants</h3>
+                                                            <span className="text-[10px] font-semibold text-slate-400">By Visits</span>
+                                                        </div>
+                                                        <DashboardDonutChart items={analytics?.topConsultants || []} centerLabel="Visits" />
+                                                    </div>
+                                                    <div className="bg-white border border-slate-200 rounded-none p-4 shadow-2xs">
+                                                        <div className="flex items-center justify-between mb-3">
+                                                            <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-wide">Top 5 Tests</h3>
+                                                            <span className="text-[10px] font-semibold text-slate-400">Diagnostics</span>
+                                                        </div>
+                                                        <DashboardDonutChart items={analytics?.topTests || []} centerLabel="Tests" />
+                                                    </div>
+                                                    <div className="bg-white border border-slate-200 rounded-none p-4 shadow-2xs">
+                                                        <div className="flex items-center justify-between mb-3">
+                                                            <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-wide">Top 5 Medicines</h3>
+                                                            <span className="text-[10px] font-semibold text-slate-400">Prescribed</span>
+                                                        </div>
+                                                        <DashboardDonutChart items={analytics?.topMedicines || []} centerLabel="Meds" />
+                                                    </div>
+                                                </div>
 
-                                        {/* Row 2: Modern Ring Charts */}
-                                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                                            <div className="bg-white border border-slate-200 rounded-none p-4 shadow-2xs">
-                                                <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-wide mb-2">Appointments</h3>
-                                                <DashboardDonutChart items={apptPieData} centerLabel="Appts" />
-                                            </div>
-                                            <div className="bg-white border border-slate-200 rounded-none p-4 shadow-2xs">
-                                                <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-wide mb-2">IP &amp; Bed Stats</h3>
-                                                <DashboardDonutChart items={ipPieData} centerLabel="Beds/IP" />
-                                            </div>
-                                            <div className="bg-white border border-slate-200 rounded-none p-4 shadow-2xs">
-                                                <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-wide mb-2">Income Breakdown</h3>
-                                                <DashboardDonutChart items={incomePieData} valuePrefix="₹" centerLabel="Revenue" />
-                                            </div>
-                                        </div>
+                                                {/* Row 2: Modern Ring Charts */}
+                                                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                                    <div className="bg-white border border-slate-200 rounded-none p-4 shadow-2xs">
+                                                        <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-wide mb-2">Appointments</h3>
+                                                        <DashboardDonutChart items={apptPieData} centerLabel="Appts" />
+                                                    </div>
+                                                    <div className="bg-white border border-slate-200 rounded-none p-4 shadow-2xs">
+                                                        <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-wide mb-2">IP &amp; Bed Stats</h3>
+                                                        <DashboardDonutChart items={ipPieData} centerLabel="Beds/IP" />
+                                                    </div>
+                                                    <div className="bg-white border border-slate-200 rounded-none p-4 shadow-2xs">
+                                                        <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-wide mb-2">Income Breakdown</h3>
+                                                        <DashboardDonutChart items={incomePieData} valuePrefix="₹" centerLabel="Revenue" />
+                                                    </div>
+                                                </div>
+                                            </>
+                                        )}
                                     </div>
 
                                     {/* Right Live Counter Strip */}
@@ -1202,20 +1398,24 @@ export default function Home() {
                                                     <span className="text-[11px] font-semibold text-slate-700">IP Bills</span>
                                                     <span className="text-sm font-black font-mono text-indigo-700">{billCounts.ipBills}</span>
                                                 </Link>
-                                                <Link href="/diagnostics" className="flex items-center justify-between p-2 rounded-none bg-slate-50 hover:bg-sky-50 border border-slate-100 transition-colors">
-                                                    <span className="text-[11px] font-semibold text-slate-700">Lab Orders</span>
-                                                    <span className="text-sm font-black font-mono text-sky-700">{billCounts.labOrders}</span>
-                                                </Link>
+                                                {!isReceptionist && (
+                                                    <Link href="/diagnostics" className="flex items-center justify-between p-2 rounded-none bg-slate-50 hover:bg-sky-50 border border-slate-100 transition-colors">
+                                                        <span className="text-[11px] font-semibold text-slate-700">Lab Orders</span>
+                                                        <span className="text-sm font-black font-mono text-sky-700">{billCounts.labOrders}</span>
+                                                    </Link>
+                                                )}
                                                 <Link href="/billing/invoices" className="flex items-center justify-between p-2 rounded-none bg-amber-50/70 hover:bg-amber-100/70 border border-amber-200/60 transition-colors">
                                                     <span className="text-[11px] font-semibold text-amber-900">Pending</span>
                                                     <span className="text-sm font-black font-mono text-amber-700">{billCounts.pending}</span>
                                                 </Link>
-                                                <Link href="/diagnostics" className="flex items-center justify-between p-2 rounded-none bg-emerald-50/70 hover:bg-emerald-100/70 border border-emerald-200/60 transition-colors">
-                                                    <span className="text-[11px] font-semibold text-emerald-900 flex items-center gap-1">
-                                                        <CheckCircle2 size={11} /> Done Labs
-                                                    </span>
-                                                    <span className="text-sm font-black font-mono text-emerald-700">{billCounts.completed}</span>
-                                                </Link>
+                                                {!isReceptionist && (
+                                                    <Link href="/diagnostics" className="flex items-center justify-between p-2 rounded-none bg-emerald-50/70 hover:bg-emerald-100/70 border border-emerald-200/60 transition-colors">
+                                                        <span className="text-[11px] font-semibold text-emerald-900 flex items-center gap-1">
+                                                            <CheckCircle2 size={11} /> Done Labs
+                                                        </span>
+                                                        <span className="text-sm font-black font-mono text-emerald-700">{billCounts.completed}</span>
+                                                    </Link>
+                                                )}
                                                 <div className="flex items-center justify-between p-2 rounded-none bg-rose-50/70 border border-rose-200/60">
                                                     <span className="text-[11px] font-semibold text-rose-900 flex items-center gap-1">
                                                         <XCircle size={11} /> Cancelled

@@ -5,7 +5,7 @@ import {
     Search, Trash2, Plus, Printer, Save, X, RotateCcw,
     CheckCircle, AlertCircle, FileText, User, Stethoscope, ChevronRight, ChevronDown,
     IndianRupee, Building, Clock, ArrowLeft, Check, Calendar, Wallet, History,
-    Loader2
+    Loader2, UserPlus
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { format } from 'date-fns';
@@ -120,6 +120,8 @@ export default function InvestigationBillingScreen({
     const [section, setSection] = useState<'ALL' | 'INVESTIGATION' | 'TREATMENT'>(initialSection || 'ALL');
     const [billNo, setBillNo] = useState<string>('');
     const [billDate, setBillDate] = useState<string>(format(new Date(), 'dd-MM-yyyy'));
+    const [billTime, setBillTime] = useState<string>(format(new Date(), 'HH:mm'));
+    const lastCalcEndRef = useRef<string>('');
     const [patientName, setPatientName] = useState<string>('');
     const [mrdNo, setMrdNo] = useState<string>('');
     const [opIpNo, setOpIpNo] = useState<string>('');
@@ -146,15 +148,36 @@ export default function InvestigationBillingScreen({
     const [amountReceivedInput, setAmountReceivedInput] = useState<string>('');
     const [additionalNote, setAdditionalNote] = useState<string>('');
 
-    // Quick add master tests state
+    // Quick add master tests & IP charges state
     const [masterCatalog, setMasterCatalog] = useState<any[]>([]);
     const [addTestSearch, setAddTestSearch] = useState('');
     const [showCatalogDropdown, setShowCatalogDropdown] = useState(false);
+    const [ipCatalogFilter, setIpCatalogFilter] = useState<'ALL' | 'EQUIPMENTS' | 'NURSING CHARGE' | 'PROFESSIONAL CHARGES' | 'PROCEDURE CHARGES' | 'INVESTIGATIONS' | 'ROOM CHARGES' | 'Others'>('ALL');
+    const [ipRoomRates, setIpRoomRates] = useState<{
+        days: number;
+        roomRatePerDay: number;
+        nursingRatePerDay: number;
+        bioMedicalRatePerDay: number;
+        primaryDoctorRoomFee: number;
+        doctorRoomFees: Record<string, number>;
+    } | null>(null);
+
+    // Non-queue / Walk-in patient search & quick registration state
+    const [patientSearchResults, setPatientSearchResults] = useState<any[]>([]);
+    const [showPatientDropdown, setShowPatientDropdown] = useState(false);
+    const [isSearchingPatients, setIsSearchingPatients] = useState(false);
+    const [showQuickWalkinForm, setShowQuickWalkinForm] = useState(false);
+    const [isRegisteringWalkin, setIsRegisteringWalkin] = useState(false);
+    const [walkinPhone, setWalkinPhone] = useState('');
+    const [walkinAge, setWalkinAge] = useState('');
+    const [walkinGender, setWalkinGender] = useState<'Male' | 'Female' | 'Other'>('Male');
+    const patientSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     // Saving & OP Bill Receipt Modal state (Image 3)
     const [isSaving, setIsSaving] = useState(false);
     const [showReceiptModal, setShowReceiptModal] = useState(false);
     const [showIpBillReportModal, setShowIpBillReportModal] = useState(false);
+    const [ipReportTitle, setIpReportTitle] = useState<'IN PATIENT BILL' | 'PRELIMINARY BILL'>('IN PATIENT BILL');
     const [ipAdmissionMeta, setIpAdmissionMeta] = useState<{
         ipNo?: string;
         wardType?: string;
@@ -260,6 +283,18 @@ export default function InvestigationBillingScreen({
     const [advanceDepositNote, setAdvanceDepositNote] = useState<string>('Interim Inpatient Advance Deposit');
     const [settlementSelectedIds, setSettlementSelectedIds] = useState<Set<string>>(new Set());
 
+    // Recalculate IP stay room rent whenever Bill Date or Bill Time changes
+    useEffect(() => {
+        if (patientType !== 'IP' || !selectedAdmissionId) return;
+        const key = `${selectedAdmissionId}|${billDate}|${billTime}`;
+        if (lastCalcEndRef.current === key) return;
+        const timer = setTimeout(() => {
+            loadAdmissionData(selectedAdmissionId, undefined, billDate, billTime);
+        }, 350);
+        return () => clearTimeout(timer);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [billDate, billTime, patientType, selectedAdmissionId]);
+
     // Fetch user
     useEffect(() => {
         fetch('/api/auth/me')
@@ -268,28 +303,118 @@ export default function InvestigationBillingScreen({
             .catch(() => { });
     }, []);
 
-    // Load master tests catalog for autocomplete
+    // Load master diagnostics + treatments + IP charges (equipments, procedures, doctors, nursing/room/other heads)
     useEffect(() => {
-        fetch('/api/admin/diagnostics')
-            .then(r => r.json())
-            .then(d => {
-                if (d.success && Array.isArray(d.data)) {
-                    setMasterCatalog(d.data);
+        Promise.allSettled([
+            fetch('/api/admin/diagnostics').then(r => r.json()),
+            fetch('/api/admin/treatments').then(r => r.json()),
+            fetch('/api/ip/bedside-equipment').then(r => r.json()),
+            fetch('/api/ip/procedures').then(r => r.json()),
+            fetch('/api/doctors/available').then(r => r.json())
+        ]).then(([diagRes, txRes, equipRes, procRes, docRes]) => {
+            const combined: any[] = [
+                // Standard IP Fee & Billing Heads
+                { id: 'ip-head-nurse', testName: 'NURSING CHARGE / NURSE FEE', category: 'Nursing Charge', billSection: 'NURSING CHARGE', code: 'IP-NURSE', price: 0, catalogType: 'IP_CHARGE' },
+                { id: 'ip-head-doctor', testName: 'DOCTOR VISIT / CONSULTATION FEE', category: 'Professional Fee', billSection: 'PROFESSIONAL CHARGES', code: 'IP-DOC', price: 0, catalogType: 'IP_CHARGE' },
+                { id: 'ip-head-room', testName: 'ROOM STAY CHARGE', category: 'Room Stay', billSection: 'ROOM CHARGES', code: 'IP-ROOM', price: 0, catalogType: 'IP_CHARGE' },
+                { id: 'ip-head-proc', testName: 'PROCEDURE FEE', category: 'Procedure', billSection: 'PROCEDURE CHARGES', code: 'IP-PROC', price: 0, catalogType: 'IP_CHARGE' },
+                { id: 'ip-head-equip', testName: 'MONITOR / EQUIPMENT CHARGE', category: 'Equipment', billSection: 'EQUIPMENTS', code: 'IP-EQUIP', price: 0, catalogType: 'IP_CHARGE' },
+                { id: 'ip-head-adm', testName: 'ADMISSION CHARGES', category: 'Admission Fee', billSection: 'Others', code: 'IP-ADM', price: 250, catalogType: 'IP_CHARGE' },
+                { id: 'ip-head-bio', testName: 'BIOMEDICAL CHARGES', category: 'Bio Medical', billSection: 'Others', code: 'IP-BIO', price: 0, catalogType: 'IP_CHARGE' },
+                { id: 'ip-head-cons', testName: 'CONSUMABLES & SURGICAL ITEMS', category: 'Consumables', billSection: 'Others', code: 'IP-CONS', price: 0, catalogType: 'IP_CHARGE' },
+                { id: 'ip-head-other', testName: 'OTHER / MISCELLANEOUS CHARGE', category: 'Other Charge', billSection: 'Others', code: 'IP-OTHER', price: 0, catalogType: 'IP_CHARGE' },
+            ];
+
+            if (equipRes.status === 'fulfilled' && equipRes.value?.success && Array.isArray(equipRes.value.rates)) {
+                for (const eq of equipRes.value.rates) {
+                    if (eq.isActive === false) continue;
+                    combined.push({
+                        id: `equip-cat-${eq.id}`,
+                        testName: eq.itemName,
+                        category: `Equipment (${eq.unit || 'Hour'})`,
+                        billSection: 'EQUIPMENTS',
+                        code: 'EQUIP',
+                        price: Number(eq.hourlyRate || 0),
+                        catalogType: 'IP_CHARGE'
+                    });
                 }
-            })
-            .catch(() => { });
+            }
+
+            if (procRes.status === 'fulfilled' && procRes.value?.success && Array.isArray(procRes.value.rates)) {
+                for (const pr of procRes.value.rates) {
+                    if (pr.isActive === false) continue;
+                    combined.push({
+                        id: `proc-cat-${pr.id}`,
+                        testName: pr.procedureName,
+                        category: `IP Procedure (${pr.billingType || 'QTY'})`,
+                        billSection: 'PROCEDURE CHARGES',
+                        code: 'PROC',
+                        price: Number(pr.rate || 0),
+                        catalogType: 'IP_CHARGE'
+                    });
+                }
+            }
+
+            if (docRes.status === 'fulfilled' && docRes.value?.success && Array.isArray(docRes.value.data)) {
+                for (const doc of docRes.value.data) {
+                    const docName = `Doctor Fee - Dr. ${doc.firstName || ''} ${doc.lastName || ''}`.trim();
+                    combined.push({
+                        id: `doc-cat-${doc.id}`,
+                        testName: docName,
+                        category: doc.specialization || 'Professional Fee',
+                        billSection: 'PROFESSIONAL CHARGES',
+                        code: doc.employeeCode || 'DOC',
+                        price: Number(doc.consultationFee || 0),
+                        catalogType: 'IP_CHARGE'
+                    });
+                }
+            }
+
+            if (diagRes.status === 'fulfilled' && diagRes.value?.success && Array.isArray(diagRes.value.data)) {
+                for (const d of diagRes.value.data) {
+                    combined.push({
+                        id: d.id,
+                        testName: d.testName,
+                        category: d.category || 'Investigation',
+                        billSection: 'INVESTIGATIONS',
+                        code: d.code || '',
+                        price: Number(d.price || 0),
+                        catalogType: 'INVESTIGATION'
+                    });
+                }
+            }
+
+            if (txRes.status === 'fulfilled' && txRes.value?.success && Array.isArray(txRes.value.data)) {
+                for (const t of txRes.value.data) {
+                    combined.push({
+                        id: `tx-cat-${t.id}`,
+                        testName: t.name,
+                        category: t.category || 'Treatment',
+                        billSection: 'PROCEDURE CHARGES',
+                        code: '',
+                        price: Number(t.defaultRate || 0),
+                        catalogType: 'TREATMENT'
+                    });
+                }
+            }
+
+            setMasterCatalog(combined);
+        }).catch(() => { });
     }, []);
 
     const getQueueApiUrl = () =>
         (lockPatientType && (initialPatientType === 'IP' || patientType === 'IP'))
-            ? '/api/billing/investigations?includeAllActiveIP=true'
-            : '/api/billing/investigations';
+            ? '/api/billing/investigations?includeAllActiveIP=true&billSeries=IP'
+            : '/api/billing/investigations?billSeries=INV';
 
     // Load Queue of patients with investigations (or all active inpatients in pure IP Billing mode)
-    const fetchQueue = async () => {
-        setLoadingQueue(true);
+    const fetchQueue = async (silent?: boolean | unknown) => {
+        const isSilent = silent === true;
+        if (!isSilent) setLoadingQueue(true);
         try {
-            const res = await fetch(getQueueApiUrl());
+            const baseUrl = getQueueApiUrl();
+            const sep = baseUrl.includes('?') ? '&' : '?';
+            const res = await fetch(`${baseUrl}${sep}fresh=true`, { cache: 'no-store' });
             const data = await res.json();
             if (data.success && data.data?.queue) {
                 setQueue(data.data.queue);
@@ -300,12 +425,27 @@ export default function InvestigationBillingScreen({
         } catch (e) {
             console.error('Error fetching queue:', e);
         } finally {
-            setLoadingQueue(false);
+            if (!isSilent) setLoadingQueue(false);
         }
     };
 
     useEffect(() => {
         fetchQueue();
+        const interval = setInterval(() => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+            fetchQueue(true);
+        }, 5000);
+        const onFocus = () => fetchQueue(true);
+        const onVisibility = () => {
+            if (document.visibilityState === 'visible') fetchQueue(true);
+        };
+        window.addEventListener('focus', onFocus);
+        document.addEventListener('visibilitychange', onVisibility);
+        return () => {
+            clearInterval(interval);
+            window.removeEventListener('focus', onFocus);
+            document.removeEventListener('visibilitychange', onVisibility);
+        };
     }, []);
 
     // Check URL parameters for ?type=IP or OP filter on mount
@@ -332,8 +472,21 @@ export default function InvestigationBillingScreen({
         }
     }, [initialSection]);
 
+    const buildBillEndIso = (dStr: string, tStr: string): string | null => {
+        const cleanDate = (dStr || '').trim().replace(/\//g, '-');
+        const dParts = cleanDate.split('-');
+        if (dParts.length !== 3) return null;
+        const [dd, mm, yyyy] = dParts.map(Number);
+        if (!dd || !mm || !yyyy || yyyy < 2000) return null;
+        const tParts = (tStr || '00:00').split(':').map(Number);
+        const hh = !isNaN(tParts[0]) ? tParts[0] : 0;
+        const min = !isNaN(tParts[1]) ? tParts[1] : 0;
+        const dt = new Date(yyyy, mm - 1, dd, hh, min, 0);
+        return isNaN(dt.getTime()) ? null : dt.toISOString();
+    };
+
     // Load specific IP admission details, 7 clinical heads running breakdown & investigations
-    const loadAdmissionData = async (aId: string, previewItem?: any) => {
+    const loadAdmissionData = async (aId: string, previewItem?: any, overrideBillDate?: string, overrideBillTime?: string) => {
         setLoadingPatient(true);
         setActiveSelectingId(aId);
         setSelectedAdmissionId(aId);
@@ -366,9 +519,14 @@ export default function InvestigationBillingScreen({
             setItems([]);
         }
         try {
+            const effDate = overrideBillDate ?? billDate;
+            const effTime = overrideBillTime ?? billTime;
+            const billEndIso = buildBillEndIso(effDate, effTime);
+            lastCalcEndRef.current = `${aId}|${effDate}|${effTime}`;
+            const calcUrl = `/api/billing/ip/${aId}/calculate?refresh=true${billEndIso ? `&billEndAt=${encodeURIComponent(billEndIso)}` : ''}`;
             const [res, calcRes] = await Promise.all([
-                fetch(`/api/billing/investigations?admissionId=${aId}`),
-                fetch(`/api/billing/ip/${aId}/calculate?refresh=true`).catch(() => null)
+                fetch(`/api/billing/investigations?admissionId=${aId}&billSeries=${lockPatientType ? 'IP' : 'INV'}`),
+                fetch(calcUrl).catch(() => null)
             ]);
 
             const json = await res.json();
@@ -502,11 +660,22 @@ export default function InvestigationBillingScreen({
                     });
                 }
 
+                // Save room-based rates (days, room, nursing, biomedical, doctor fees) for auto-calculation when adding charges
+                if (calcData?.admission?.roomRates) {
+                    setIpRoomRates(calcData.admission.roomRates);
+                } else {
+                    setIpRoomRates(null);
+                }
+
                 // ── 3. Populate 7 Clinical Heads from IP Stay Live Calculation (Excluding already settled heads) ──
                 if (calcData && calcData.breakdown) {
                     const bd = calcData.breakdown;
 
-                    const stayRange = `${fmtDate(admission.admissionDate)} to ${admission.dischargeDate ? fmtDate(admission.dischargeDate) : fmtDate(new Date())}`;
+                    const billEndDateObj = effDate ? (() => {
+                        const p = effDate.replace(/\//g, '-').split('-').map(Number);
+                        return p.length === 3 && p[2] > 2000 ? new Date(p[2], p[1] - 1, p[0]) : new Date();
+                    })() : new Date();
+                    const stayRange = `${fmtDate(admission.admissionDate)} to ${admission.dischargeDate ? fmtDate(admission.dischargeDate) : fmtDate(billEndDateObj)}`;
 
                     // Head 1: Room Stay Allowance (ROOM CHARGES)
                     if (bd.roomCharges && Number(bd.roomCharges.amount) > 0 && !isAlreadyBilled(bd.roomCharges.description || 'room charges')) {
@@ -685,7 +854,7 @@ export default function InvestigationBillingScreen({
                         }
                     }
 
-                    // Head 6: Investigations (Prescribed & Queued Diagnostic Tests)
+                    // Head 6: Investigations (Prescribed, Queued & Already-Paid Diagnostic Tests)
                     prescribedList.forEach(p => {
                         const sec: IPBillReportLine['section'] =
                             (p.category === 'Treatment' || p.category === 'Procedure') ? 'PROCEDURE CHARGES' : 'INVESTIGATIONS';
@@ -696,8 +865,16 @@ export default function InvestigationBillingScreen({
                             rate: p.rate ?? p.cost,
                         });
                     });
+                    paidDiagnosticItems.forEach(p => {
+                        stayBreakdownList.push({
+                            ...p,
+                            billSection: (p.category === 'Treatment' || p.category === 'Procedure') ? 'PROCEDURE CHARGES' : 'INVESTIGATIONS',
+                            daysQty: p.daysQty || 1,
+                            rate: p.rate ?? p.cost,
+                        });
+                    });
 
-                    // Head 7: Others (Admission Fee, Biomedical, Consumables, Medications, Missing Items)
+                    // Head 7: Others (Admission Fee, Biomedical, Consumables, Missing Items)
                     if (bd.registrationFee && Number(bd.registrationFee.amount) > 0 && !isAlreadyBilled(bd.registrationFee.description || 'registration')) {
                         stayBreakdownList.push({
                             id: `head-reg-${aId}`,
@@ -744,40 +921,6 @@ export default function InvestigationBillingScreen({
                         });
                     }
 
-                    if (bd.medications) {
-                        const medItems = Array.isArray(bd.medications.items) ? bd.medications.items : [];
-                        if (medItems.length > 0) {
-                            medItems.forEach((m: any) => {
-                                const medLabel = `${m.medicineName || 'Medication'}${m.dosage && m.dosage !== 'N/A' ? ` (${m.dosage})` : ''}`;
-                                if (!isAlreadyBilled(m.medicineName || medLabel)) {
-                                    stayBreakdownList.push({
-                                        id: `head-med-${m.id || aId}`,
-                                        testName: medLabel,
-                                        category: 'Medication',
-                                        billSection: 'Others',
-                                        daysQty: 1,
-                                        rate: Number(m.cost || 0),
-                                        cost: Number(m.cost || 0),
-                                        remarks: [m.frequency, m.duration ? `${m.duration}d` : ''].filter(Boolean).join(' · ') || 'IP Prescription',
-                                        isDoctorPrescribed: false
-                                    });
-                                }
-                            });
-                        } else if (Number(bd.medications.amount) > 0 && !isAlreadyBilled(bd.medications.description || 'medications')) {
-                            stayBreakdownList.push({
-                                id: `head-meds-${aId}`,
-                                testName: bd.medications.description || 'Pharmacy & Inpatient Medications',
-                                category: 'Medication',
-                                billSection: 'Others',
-                                daysQty: Number(bd.medications.quantity || 1),
-                                rate: Number(bd.medications.amount),
-                                cost: Number(bd.medications.amount),
-                                remarks: bd.medications.quantity ? `${bd.medications.quantity} item(s) prescribed` : '',
-                                isDoctorPrescribed: false
-                            });
-                        }
-                    }
-
                     if (bd.missingItems && Number(bd.missingItems.amount) > 0 && !isAlreadyBilled(bd.missingItems.description || 'missing')) {
                         stayBreakdownList.push({
                             id: `head-missing-${aId}`,
@@ -800,10 +943,15 @@ export default function InvestigationBillingScreen({
                             rate: p.rate ?? p.cost,
                         });
                     });
+                    paidDiagnosticItems.forEach(p => {
+                        stayBreakdownList.push({
+                            ...p,
+                            billSection: (p.category === 'Treatment' || p.category === 'Procedure') ? 'PROCEDURE CHARGES' : 'INVESTIGATIONS',
+                            daysQty: p.daysQty || 1,
+                            rate: p.rate ?? p.cost,
+                        });
+                    });
                 }
-                paidDiagnosticItems.forEach(p => {
-                    stayBreakdownList.push(p);
-                });
 
                 // Calculate total running stay cost (excluding already-paid OP/Cashier investigations)
                 const calcStayTotal = stayBreakdownList
@@ -1075,7 +1223,11 @@ export default function InvestigationBillingScreen({
         }
         setSplits(prev => {
             const next = [...prev];
-            next[index] = { ...next[index], [field]: value };
+            const updated = { ...next[index], [field]: value };
+            if (field === 'paymentMode' && value === 'Cash') {
+                updated.transactionId = '';
+            }
+            next[index] = updated;
             if (field === 'amount') {
                 const total = next.reduce((sum, s) => sum + (Number(s.amount) || 0), 0);
                 setAmountReceivedInput(total.toFixed(2));
@@ -1110,7 +1262,7 @@ export default function InvestigationBillingScreen({
         if (patientType === 'IP' && ipBillingAction === 'ADVANCE') {
             const advItem: BilledTestItem = {
                 id: `adv-${Date.now()}`,
-                testName: `Inpatient Advance Deposit (₹${valNum.toLocaleString()})`,
+                testName: `Inpatient Advance Deposit (₹${valNum.toLocaleString('en-IN')})`,
                 category: 'Interim Advance',
                 remarks: advanceDepositNote || 'Counter advance receipt',
                 cost: valNum,
@@ -1148,7 +1300,7 @@ export default function InvestigationBillingScreen({
             const defAdvance = Number(advanceDepositInput) || 0;
             const advanceItem: BilledTestItem = {
                 id: `adv-${Date.now()}`,
-                testName: defAdvance > 0 ? `Inpatient Advance Deposit (₹${defAdvance.toLocaleString()})` : `Inpatient Advance Deposit`,
+                testName: defAdvance > 0 ? `Inpatient Advance Deposit (₹${defAdvance.toLocaleString('en-IN')})` : `Inpatient Advance Deposit`,
                 category: 'Interim Advance',
                 remarks: advanceDepositNote || 'Counter advance receipt',
                 cost: defAdvance,
@@ -1180,17 +1332,22 @@ export default function InvestigationBillingScreen({
         }
     };
 
-    // Handle removing a test (Patient cannot afford or declines test)
+    // Handle removing a test (only doctor-prescribed tests go to "Tests Removed by Patient")
     const handleRemoveTest = (indexToRemove: number) => {
         const itemToRemove = items[indexToRemove];
-        setRemovedItems(prev => [...prev, itemToRemove]);
+        if (!itemToRemove) return;
+        if (itemToRemove.isDoctorPrescribed) {
+            setRemovedItems(prev => [...prev, itemToRemove]);
+        }
         setItems(prev => prev.filter((_, idx) => idx !== indexToRemove));
         toast.info(`Removed "${itemToRemove.testName}" from current bill`, {
             action: {
                 label: 'Undo',
                 onClick: () => {
                     setItems(prev => [...prev, itemToRemove]);
-                    setRemovedItems(prev => prev.filter(i => i.id !== itemToRemove.id));
+                    if (itemToRemove.isDoctorPrescribed) {
+                        setRemovedItems(prev => prev.filter(i => i.id !== itemToRemove.id));
+                    }
                 }
             }
         });
@@ -1203,31 +1360,277 @@ export default function InvestigationBillingScreen({
         toast.success(`Restored "${itemToRestore.testName}" to bill`);
     };
 
-    // Add extra test from catalog
-    const handleAddCatalogTest = (test: any) => {
-        const newItem: BilledTestItem = {
-            id: `new-${Date.now()}-${Math.random()}`,
-            testName: test.testName,
-            category: test.category || section,
-            cost: Number(test.price || 0),
-            remarks: '',
-            isDoctorPrescribed: false
-        };
-        setItems(prev => [...prev, newItem]);
-        setAddTestSearch('');
-        setShowCatalogDropdown(false);
-        toast.success(`Added "${test.testName}" (₹${test.price})`);
+    // Search registered patients (for walk-in / non-queue patients)
+    const searchRegisteredPatients = async (query: string) => {
+        setIsSearchingPatients(true);
+        try {
+            const url = query.trim()
+                ? `/api/patients?search=${encodeURIComponent(query.trim())}&limit=15&skipCount=true`
+                : `/api/patients?limit=15&skipCount=true`;
+            const res = await fetch(url);
+            const json = await res.json();
+            if (json.success && Array.isArray(json.data)) {
+                setPatientSearchResults(json.data);
+            } else {
+                setPatientSearchResults([]);
+            }
+        } catch {
+            setPatientSearchResults([]);
+        } finally {
+            setIsSearchingPatients(false);
+        }
     };
 
-    // Filter master tests for search
+    const handlePatientNameChange = (val: string) => {
+        setPatientName(val);
+        // Clear any previously locked queue/patient link when manually editing the name
+        if (selectedPatientId || selectedVisitId || selectedAdmissionId) {
+            setSelectedPatientId(null);
+            setSelectedVisitId(null);
+            setSelectedAdmissionId(null);
+            setSelectedOrderId(null);
+            setSelectedOrderIds([]);
+            setSelectedVisit(null);
+            setMrdNo('');
+            setOpIpNo('');
+        }
+        setShowQuickWalkinForm(false);
+        setShowPatientDropdown(true);
+        if (patientSearchTimerRef.current) clearTimeout(patientSearchTimerRef.current);
+        patientSearchTimerRef.current = setTimeout(() => {
+            searchRegisteredPatients(val);
+        }, 250);
+    };
+
+    const handleSelectSearchedPatient = (p: any) => {
+        const fullName = `${p.firstName || ''} ${p.lastName || ''}`.trim();
+        setSelectedPatientId(p.id);
+        setSelectedVisitId(null);
+        setSelectedAdmissionId(null);
+        setSelectedOrderId(null);
+        setSelectedOrderIds([]);
+        setSelectedVisit(null);
+        setPatientType('OP');
+        setPatientName(fullName);
+        setMrdNo(p.patientId || '');
+        setOpIpNo('');
+        setAgeSex(`${p.age || '-'} Y / ${p.gender || '-'}`);
+        setPlace(p.address || p.city || '');
+        if (!referredDr) setReferredDr('Self / Walk-in');
+        setShowPatientDropdown(false);
+        setShowQuickWalkinForm(false);
+        toast.success(`Selected patient: ${fullName} (${p.patientId || 'Walk-in'})`);
+    };
+
+    const handleClearPatientSelection = () => {
+        setSelectedPatientId(null);
+        setSelectedVisitId(null);
+        setSelectedAdmissionId(null);
+        setSelectedOrderId(null);
+        setSelectedOrderIds([]);
+        setSelectedVisit(null);
+        setPatientName('');
+        setMrdNo('');
+        setOpIpNo('');
+        setAgeSex('');
+        setPlace('');
+        setReferredDr('');
+        setShowQuickWalkinForm(false);
+        setPatientSearchResults([]);
+    };
+
+    const handleQuickRegisterWalkin = async () => {
+        const trimmedName = patientName.trim();
+        if (!trimmedName) {
+            toast.error('Please enter patient name');
+            return;
+        }
+        const cleanPhone = walkinPhone.replace(/\D/g, '');
+        if (cleanPhone.length !== 10) {
+            toast.error('Please enter a valid 10-digit phone number');
+            return;
+        }
+        const parsedAge = parseInt(walkinAge, 10);
+        if (isNaN(parsedAge) || parsedAge <= 0 || parsedAge > 150) {
+            toast.error('Please enter a valid age (1-150)');
+            return;
+        }
+
+        const nameParts = trimmedName.split(/\s+/);
+        const firstName = nameParts[0];
+        const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : '-';
+
+        setIsRegisteringWalkin(true);
+        try {
+            const res = await fetch('/api/patients/quick', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    firstName,
+                    lastName,
+                    age: parsedAge,
+                    gender: walkinGender,
+                    phone: cleanPhone,
+                    address: place.trim(),
+                    registrationFee: '0'
+                })
+            });
+            const json = await res.json();
+            if (json.success && json.data) {
+                const created = json.data;
+                setSelectedPatientId(created.id);
+                setSelectedVisitId(null);
+                setSelectedAdmissionId(null);
+                setSelectedOrderId(null);
+                setSelectedOrderIds([]);
+                setSelectedVisit(null);
+                setPatientType('OP');
+                setPatientName(`${created.firstName || ''} ${created.lastName === '-' ? '' : created.lastName || ''}`.trim());
+                setMrdNo(created.patientId || '');
+                setOpIpNo('');
+                setAgeSex(`${created.age || parsedAge} Y / ${created.gender || walkinGender}`);
+                if (created.address) setPlace(created.address);
+                if (!referredDr) setReferredDr('Self / Walk-in');
+                setShowQuickWalkinForm(false);
+                setShowPatientDropdown(false);
+                setWalkinPhone('');
+                setWalkinAge('');
+                toast.success(`Walk-in patient registered (${created.patientId})`);
+            } else {
+                toast.error(json.error || 'Failed to register walk-in patient');
+            }
+        } catch (err: any) {
+            toast.error(err?.message || 'Error registering walk-in patient');
+        } finally {
+            setIsRegisteringWalkin(false);
+        }
+    };
+
+    // Resolve room-based rate & stay days for IP charges (Nurse Fee, Doctor Fee, Room, BioMedical)
+    const resolveCatalogItemPricing = (test: any): { rate: number; qty: number; total: number; isRoomBased: boolean } => {
+        const basePrice = Number(test.price || 0);
+        if (patientType === 'IP' && ipRoomRates) {
+            const stayDays = Math.max(1, Number(ipRoomRates.days || 1));
+            if (test.id === 'ip-head-nurse') {
+                const rate = Number(ipRoomRates.nursingRatePerDay || 0);
+                return { rate, qty: stayDays, total: Math.round(rate * stayDays * 100) / 100, isRoomBased: true };
+            }
+            if (test.id === 'ip-head-bio') {
+                const rate = Number(ipRoomRates.bioMedicalRatePerDay || 0);
+                return { rate, qty: stayDays, total: Math.round(rate * stayDays * 100) / 100, isRoomBased: true };
+            }
+            if (test.id === 'ip-head-room') {
+                const rate = Number(ipRoomRates.roomRatePerDay || 0);
+                return { rate, qty: stayDays, total: Math.round(rate * stayDays * 100) / 100, isRoomBased: true };
+            }
+            if (test.id === 'ip-head-doctor') {
+                const rate = Number(ipRoomRates.primaryDoctorRoomFee || 0);
+                return { rate, qty: stayDays, total: Math.round(rate * stayDays * 100) / 100, isRoomBased: true };
+            }
+            if (typeof test.id === 'string' && test.id.startsWith('doc-cat-')) {
+                const docId = test.id.replace('doc-cat-', '');
+                const rate = Number(ipRoomRates.doctorRoomFees?.[docId] ?? basePrice);
+                return { rate, qty: stayDays, total: Math.round(rate * stayDays * 100) / 100, isRoomBased: true };
+            }
+        }
+        return { rate: basePrice, qty: 1, total: basePrice, isRoomBased: false };
+    };
+
+    // Toggle or add extra test / IP charge from catalog (keeps dropdown open for multi-select)
+    const handleAddCatalogTest = (test: any, keepOpen = true) => {
+        const existingItem = items.find(
+            (it) => (it.testName || '').toLowerCase() === (test.testName || '').toLowerCase() && !it.isAlreadyPaid
+        );
+        if (existingItem && keepOpen) {
+            setItems(prev => prev.filter(it => it.id !== existingItem.id));
+            if (patientType === 'IP' && ipBillingAction === 'SETTLEMENT') {
+                setSettlementSelectedIds(prev => {
+                    const next = new Set(prev);
+                    next.delete(existingItem.id);
+                    return next;
+                });
+            }
+            return;
+        }
+
+        const { rate, qty, total } = resolveCatalogItemPricing(test);
+        const resolvedSection: IPBillReportLine['section'] =
+            test.billSection ||
+            (test.catalogType === 'TREATMENT' ? 'PROCEDURE CHARGES' : 'INVESTIGATIONS');
+        const newId = `new-${Date.now()}-${Math.random()}`;
+        const newItem: BilledTestItem = {
+            id: newId,
+            testName: test.testName,
+            category: test.category || section,
+            billSection: resolvedSection,
+            daysQty: qty,
+            rate,
+            cost: total,
+            remarks: '',
+            isDoctorPrescribed: false,
+            isEditableAmount: total === 0 || (lockPatientType && patientType === 'IP')
+        };
+        setItems(prev => [...prev, newItem]);
+        if (patientType === 'IP' && ipBillingAction === 'SETTLEMENT') {
+            setSettlementSelectedIds(prev => new Set([...prev, newId]));
+        }
+        if (!keepOpen) {
+            setAddTestSearch('');
+            setShowCatalogDropdown(false);
+        }
+        toast.success(`Added "${test.testName}"${total > 0 ? ` (${qty > 1 ? `${qty}d × ₹${rate} = ` : ''}₹${total})` : ' — enter amount'}`);
+    };
+
+    // Add custom test or IP charge typed directly into the field
+    const handleAddCustomTest = (customName: string, overrideSection?: IPBillReportLine['section']) => {
+        const trimmed = customName.trim();
+        if (!trimmed) return;
+        const resolvedSection: IPBillReportLine['section'] =
+            overrideSection ||
+            (lockPatientType && patientType === 'IP'
+                ? (ipCatalogFilter !== 'ALL' ? ipCatalogFilter : 'Others')
+                : (section === 'TREATMENT' ? 'PROCEDURE CHARGES' : 'INVESTIGATIONS'));
+        const newId = `new-${Date.now()}-${Math.random()}`;
+        const newItem: BilledTestItem = {
+            id: newId,
+            testName: trimmed,
+            category: lockPatientType && patientType === 'IP' ? resolvedSection : (section === 'TREATMENT' ? 'Treatment' : 'Investigation'),
+            billSection: resolvedSection,
+            daysQty: 1,
+            rate: 0,
+            cost: 0,
+            remarks: '',
+            isDoctorPrescribed: false,
+            isEditableAmount: true
+        };
+        setItems(prev => [...prev, newItem]);
+        if (patientType === 'IP' && ipBillingAction === 'SETTLEMENT') {
+            setSettlementSelectedIds(prev => new Set([...prev, newId]));
+        }
+        setAddTestSearch('');
+        setShowCatalogDropdown(false);
+        toast.success(`Added "${trimmed}" under ${resolvedSection} — enter amount`);
+    };
+
+    // Filter master tests / IP charges for dropdown & search (shows all items on click, filters on type)
     const filteredMasterTests = useMemo(() => {
-        if (!addTestSearch.trim()) return [];
-        const q = addTestSearch.toLowerCase();
-        return masterCatalog.filter(t =>
-            t.testName.toLowerCase().includes(q) ||
-            t.category.toLowerCase().includes(q)
-        ).slice(0, 15);
-    }, [masterCatalog, addTestSearch]);
+        const isPureIpMode = lockPatientType && patientType === 'IP';
+        const sectionFiltered = isPureIpMode
+            ? (ipCatalogFilter === 'ALL'
+                ? masterCatalog
+                : masterCatalog.filter(t => t.billSection === ipCatalogFilter))
+            : (section === 'ALL'
+                ? masterCatalog.filter(t => t.catalogType === 'INVESTIGATION' || t.catalogType === 'TREATMENT')
+                : masterCatalog.filter(t => t.catalogType === section));
+        const q = addTestSearch.trim().toLowerCase();
+        if (!q) return sectionFiltered;
+        return sectionFiltered.filter(t =>
+            (t.testName || '').toLowerCase().includes(q) ||
+            (t.category || '').toLowerCase().includes(q) ||
+            (t.code || '').toLowerCase().includes(q) ||
+            (t.billSection || '').toLowerCase().includes(q)
+        );
+    }, [masterCatalog, addTestSearch, section, lockPatientType, patientType, ipCatalogFilter]);
 
     // Save & Confirm Investigation Bill (Matching Image 2 Confirm Received Action)
     const handleConfirmPayment = async () => {
@@ -1279,6 +1682,14 @@ export default function InvestigationBillingScreen({
             }];
         }
 
+        const missingTxnSplit = validSplits.find(
+            s => Number(s.amount) > 0 && s.paymentMode !== 'Cash' && !(s.transactionId || '').trim()
+        );
+        if (missingTxnSplit) {
+            toast.error(`Txn ID is compulsory for ${missingTxnSplit.paymentMode} payment`);
+            return;
+        }
+
         // ── Direct Inpatient Advance Collection (Inline above Payment Mode, no popup!) ──
         if (patientType === 'IP' && ipBillingAction === 'ADVANCE') {
             const amt = Number(advanceDepositInput) || 0;
@@ -1293,7 +1704,7 @@ export default function InvestigationBillingScreen({
                 const newId = `adv-${Date.now()}`;
                 const advanceItem: BilledTestItem = {
                     id: newId,
-                    testName: `Inpatient Advance Deposit (₹${amt.toLocaleString()})`,
+                    testName: `Inpatient Advance Deposit (₹${amt.toLocaleString('en-IN')})`,
                     category: 'Interim Advance',
                     remarks: advanceDepositNote || 'Counter advance receipt',
                     cost: amt,
@@ -1304,6 +1715,7 @@ export default function InvestigationBillingScreen({
                     admissionId: selectedAdmissionId,
                     patientId: selectedPatientId,
                     patientType: 'IP',
+                    billSeries: (lockPatientType && patientType === 'IP') ? 'IP' : 'INV',
                     section: 'ALL',
                     paymentMode: primaryMode,
                     splits: validSplits,
@@ -1326,7 +1738,7 @@ export default function InvestigationBillingScreen({
 
                 const result = await res.json();
                 if (result.success) {
-                    toast.success(`Inpatient Advance of ₹${amt.toLocaleString()} collected successfully via ${primaryMode}!`);
+                    toast.success(`Inpatient Advance of ₹${amt.toLocaleString('en-IN')} collected successfully via ${primaryMode}!`);
 
                     const receiptItems: BillReceiptItem[] = [{
                         name: `Inpatient Advance Deposit (${advanceDepositNote || 'Interim Advance'})`,
@@ -1418,6 +1830,7 @@ export default function InvestigationBillingScreen({
                 diagnosticOrderId: selectedOrderId,
                 diagnosticOrderIds: selectedOrderIds,
                 patientType,
+                billSeries: (lockPatientType && patientType === 'IP') ? 'IP' : 'INV',
                 section,
                 paymentMode: primaryMode,
                 splits: validSplits,
@@ -1554,6 +1967,9 @@ export default function InvestigationBillingScreen({
         setPlace('');
         setAgeSex('');
         setReferredDr('');
+        setBillDate(format(new Date(), 'dd-MM-yyyy'));
+        setBillTime(format(new Date(), 'HH:mm'));
+        lastCalcEndRef.current = '';
         setTotalAdvancePaid(0);
         setAdvanceRequests([]);
         setItems([]);
@@ -1565,6 +1981,12 @@ export default function InvestigationBillingScreen({
         setPaymentModeOption('Single');
         setSplits([{ id: '1', paymentMode: 'Cash', amount: '0.00', transactionId: '' }]);
         setAmountReceivedInput('0.00');
+        setShowPatientDropdown(false);
+        setShowQuickWalkinForm(false);
+        setPatientSearchResults([]);
+        setAddTestSearch('');
+        setShowCatalogDropdown(false);
+        setIpRoomRates(null);
 
         // Fetch fresh queue & next bill number
         try {
@@ -2189,15 +2611,42 @@ export default function InvestigationBillingScreen({
                                 </div>
                             </div>
 
-                            {/* Bill Date */}
+                            {/* Bill Date & Bill Time */}
                             <div>
-                                <label className="block text-[10px] font-bold text-slate-700 uppercase tracking-wider mb-1">Bill Date</label>
-                                <input
-                                    type="text"
-                                    value={billDate}
-                                    onChange={(e) => setBillDate(e.target.value)}
-                                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded text-xs font-medium text-slate-800 focus:outline-none focus:border-teal-500 shadow-2xs"
-                                />
+                                <label className="block text-[10px] font-bold text-slate-700 uppercase tracking-wider mb-1">
+                                    {patientType === 'IP' || lockPatientType ? 'Bill Date & Time' : 'Bill Date'}
+                                </label>
+                                <div className="flex items-center gap-1.5">
+                                    <input
+                                        type="date"
+                                        value={(() => {
+                                            const parts = (billDate || '').replace(/\//g, '-').split('-');
+                                            if (parts.length === 3 && parts[2].length === 4) {
+                                                return `${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}`;
+                                            }
+                                            return format(new Date(), 'yyyy-MM-dd');
+                                        })()}
+                                        onChange={(e) => {
+                                            const val = e.target.value;
+                                            if (!val) return;
+                                            const [yyyy, mm, dd] = val.split('-');
+                                            if (yyyy && mm && dd) {
+                                                setBillDate(`${dd}-${mm}-${yyyy}`);
+                                            }
+                                        }}
+                                        className="w-full min-w-0 px-1.5 py-1.5 bg-white border border-slate-300 rounded text-xs font-medium text-slate-800 focus:outline-none focus:border-teal-500 shadow-2xs cursor-pointer"
+                                        title="Select Bill Date from calendar"
+                                    />
+                                    {(patientType === 'IP' || lockPatientType) && (
+                                        <input
+                                            type="time"
+                                            value={billTime}
+                                            onChange={(e) => setBillTime(e.target.value)}
+                                            className="w-[95px] shrink-0 px-1.5 py-1.5 bg-white border border-teal-300 rounded text-xs font-mono font-bold text-teal-900 focus:outline-none focus:border-teal-600 shadow-2xs cursor-pointer"
+                                            title="Expected Discharge / Bill Time (used for 24h room rent calculation)"
+                                        />
+                                    )}
+                                </div>
                             </div>
 
                             {/* IP / OP No */}
@@ -2256,15 +2705,163 @@ export default function InvestigationBillingScreen({
 
                         {/* Patient Name & Place Full Width Row */}
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-slate-200">
-                            <div>
-                                <label className="block text-[10px] font-bold text-slate-700 uppercase tracking-wider mb-1">Patient Name</label>
-                                <input
-                                    type="text"
-                                    value={patientName}
-                                    placeholder="Select a patient from queue or enter name"
-                                    onChange={(e) => setPatientName(e.target.value)}
-                                    className="w-full px-2.5 py-1.5 bg-amber-50/40 border border-amber-400 rounded text-xs font-bold text-slate-900 uppercase focus:outline-none focus:border-amber-500 shadow-2xs"
-                                />
+                            <div className="relative">
+                                <div className="flex items-center justify-between mb-1">
+                                    <label className="block text-[10px] font-bold text-slate-700 uppercase tracking-wider">Patient Name</label>
+                                    {selectedPatientId && !selectedVisitId && !selectedAdmissionId && (
+                                        <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-teal-100 text-teal-800">
+                                            Walk-in / Direct
+                                        </span>
+                                    )}
+                                </div>
+                                <div className="relative">
+                                    <input
+                                        type="text"
+                                        value={patientName}
+                                        placeholder="Select from queue, search name/phone/MRD, or register walk-in"
+                                        onChange={(e) => handlePatientNameChange(e.target.value)}
+                                        onFocus={() => {
+                                            setShowPatientDropdown(true);
+                                            if (patientSearchResults.length === 0) {
+                                                searchRegisteredPatients(patientName);
+                                            }
+                                        }}
+                                        onBlur={() => {
+                                            setTimeout(() => {
+                                                if (!showQuickWalkinForm) {
+                                                    setShowPatientDropdown(false);
+                                                }
+                                            }, 180);
+                                        }}
+                                        className="w-full pl-2.5 pr-8 py-1.5 bg-amber-50/40 border border-amber-400 rounded text-xs font-bold text-slate-900 uppercase focus:outline-none focus:border-amber-500 shadow-2xs"
+                                    />
+                                    {(patientName || selectedPatientId) && (
+                                        <button
+                                            type="button"
+                                            onMouseDown={(e) => {
+                                                e.preventDefault();
+                                                handleClearPatientSelection();
+                                            }}
+                                            className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 flex items-center justify-center rounded-full text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                                            title="Clear selected patient"
+                                        >
+                                            <X size={13} />
+                                        </button>
+                                    )}
+                                </div>
+
+                                {/* Patient Search & Walk-in Registration Dropdown */}
+                                {showPatientDropdown && (
+                                    <div
+                                        onMouseDown={(e) => e.preventDefault()}
+                                        className="absolute top-full left-0 right-0 z-50 mt-1 max-h-72 overflow-y-auto bg-white border border-slate-300 rounded-md shadow-xl divide-y divide-slate-100 text-xs"
+                                    >
+                                        {isSearchingPatients ? (
+                                            <div className="p-3 flex items-center justify-center gap-2 text-slate-500">
+                                                <Loader2 size={13} className="animate-spin text-teal-600" />
+                                                <span>Searching patients...</span>
+                                            </div>
+                                        ) : patientSearchResults.length > 0 ? (
+                                            patientSearchResults.map((p) => (
+                                                <div
+                                                    key={p.id}
+                                                    onClick={() => handleSelectSearchedPatient(p)}
+                                                    className="p-2 hover:bg-teal-50 cursor-pointer flex items-center justify-between gap-2 transition-colors"
+                                                >
+                                                    <div className="min-w-0">
+                                                        <p className="font-bold text-slate-900 truncate uppercase">
+                                                            {`${p.firstName || ''} ${p.lastName || ''}`.trim()}
+                                                        </p>
+                                                        <p className="text-[10px] text-slate-500 truncate">
+                                                            {p.phone ? `Ph: ${p.phone}` : 'No phone'}
+                                                            {p.age || p.gender ? ` • ${p.age || '-'}Y / ${p.gender || '-'}` : ''}
+                                                            {p.address ? ` • ${p.address}` : ''}
+                                                        </p>
+                                                    </div>
+                                                    <span className="shrink-0 font-mono text-[10px] font-bold px-1.5 py-0.5 bg-slate-100 text-slate-700 rounded border border-slate-200">
+                                                        {p.patientId}
+                                                    </span>
+                                                </div>
+                                            ))
+                                        ) : (
+                                            <div className="p-2.5 text-center text-slate-500 text-[11px]">
+                                                No existing patient matched{patientName.trim() ? ` "${patientName.trim()}"` : ''}.
+                                            </div>
+                                        )}
+
+                                        {/* Quick Walk-in Patient Registration */}
+                                        {!showQuickWalkinForm ? (
+                                            <div className="p-1.5 bg-teal-50/70 flex items-center justify-between gap-2">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setShowQuickWalkinForm(true)}
+                                                    className="w-full py-1.5 px-2.5 bg-teal-700 hover:bg-teal-800 text-white rounded font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                                                >
+                                                    <UserPlus size={13} />
+                                                    <span>
+                                                        {patientName.trim()
+                                                            ? `Register "${patientName.trim()}" as Walk-in Patient`
+                                                            : 'Register New Walk-in Patient'}
+                                                    </span>
+                                                </button>
+                                            </div>
+                                        ) : (
+                                            <div className="p-2.5 bg-teal-50/60 space-y-2">
+                                                <div className="flex items-center justify-between">
+                                                    <span className="font-bold text-teal-900 text-[11px] flex items-center gap-1">
+                                                        <UserPlus size={12} />
+                                                        Quick Walk-in Registration
+                                                    </span>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setShowQuickWalkinForm(false)}
+                                                        className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                                                        title="Close walk-in form"
+                                                    >
+                                                        <X size={13} />
+                                                    </button>
+                                                </div>
+                                                <div className="grid grid-cols-3 gap-1.5">
+                                                    <input
+                                                        type="tel"
+                                                        maxLength={10}
+                                                        value={walkinPhone}
+                                                        onChange={(e) => setWalkinPhone(e.target.value.replace(/\D/g, ''))}
+                                                        placeholder="10-digit Phone*"
+                                                        className="px-2 py-1 bg-white border border-slate-300 rounded text-[11px] focus:outline-none focus:border-teal-600"
+                                                    />
+                                                    <input
+                                                        type="number"
+                                                        min={1}
+                                                        max={150}
+                                                        value={walkinAge}
+                                                        onChange={(e) => setWalkinAge(e.target.value)}
+                                                        placeholder="Age*"
+                                                        className="px-2 py-1 bg-white border border-slate-300 rounded text-[11px] focus:outline-none focus:border-teal-600"
+                                                    />
+                                                    <select
+                                                        value={walkinGender}
+                                                        onChange={(e) => setWalkinGender(e.target.value as 'Male' | 'Female' | 'Other')}
+                                                        className="px-1.5 py-1 bg-white border border-slate-300 rounded text-[11px] focus:outline-none focus:border-teal-600"
+                                                    >
+                                                        <option value="Male">Male</option>
+                                                        <option value="Female">Female</option>
+                                                        <option value="Other">Other</option>
+                                                    </select>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    disabled={isRegisteringWalkin}
+                                                    onClick={handleQuickRegisterWalkin}
+                                                    className="w-full py-1.5 bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white rounded font-bold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer"
+                                                >
+                                                    {isRegisteringWalkin ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} />}
+                                                    <span>Save & Select Walk-in Patient</span>
+                                                </button>
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
                             </div>
 
                             <div>
@@ -2413,7 +3010,7 @@ export default function InvestigationBillingScreen({
                                         <Building size={13} className="text-slate-500" /> Total IP Stay Costs
                                     </span>
                                     <div className="text-lg font-bold font-mono text-slate-900 mt-0.5">
-                                        ₹{(totalStayCost > 0 ? totalStayCost : grossAmount).toLocaleString()}
+                                        ₹{(totalStayCost > 0 ? totalStayCost : grossAmount).toLocaleString('en-IN')}
                                     </div>
                                     <p className="text-[11px] text-slate-500 mt-0.5 font-medium">Room + Meds + Lab + Procedures</p>
                                 </div>
@@ -2429,7 +3026,7 @@ export default function InvestigationBillingScreen({
                                         <Wallet size={13} className="text-teal-600" /> Advance Paid
                                     </span>
                                     <div className="text-lg font-bold font-mono text-teal-700 mt-0.5">
-                                        ₹{totalAdvancePaid.toLocaleString()}
+                                        ₹{totalAdvancePaid.toLocaleString('en-IN')}
                                     </div>
                                     <div className="flex items-center gap-2 mt-0.5">
                                         <span className="text-[11px] text-slate-500 font-medium">
@@ -2461,7 +3058,7 @@ export default function InvestigationBillingScreen({
                                     </span>
                                     <div className={`text-lg font-bold font-mono mt-0.5 ${((totalStayCost > 0 ? totalStayCost : grossAmount) - totalAdvancePaid) > 0 ? 'text-amber-700' : 'text-emerald-700'
                                         }`}>
-                                        ₹{Math.max(0, (totalStayCost > 0 ? totalStayCost : grossAmount) - totalAdvancePaid).toLocaleString()}
+                                        ₹{Math.max(0, (totalStayCost > 0 ? totalStayCost : grossAmount) - totalAdvancePaid).toLocaleString('en-IN')}
                                     </div>
                                     <p className="text-[11px] text-slate-500 mt-0.5 font-medium">
                                         {((totalStayCost > 0 ? totalStayCost : grossAmount) - totalAdvancePaid) > 0 ? 'Pending to collect at discharge' : 'Fully settled / Nil balance'}
@@ -2496,19 +3093,19 @@ export default function InvestigationBillingScreen({
                             <div className="flex items-center gap-4 text-xs flex-wrap">
                                 <div>
                                     <span className="text-slate-500 mr-1.5 font-medium">Selected Total:</span>
-                                    <span className="font-mono font-bold text-slate-900">₹{grossAmount.toLocaleString()}</span>
+                                    <span className="font-mono font-bold text-slate-900">₹{grossAmount.toLocaleString('en-IN')}</span>
                                 </div>
                                 {(ipBillingAction === 'PRESCRIBED_TESTS' || ipBillingAction === 'SETTLEMENT') && totalAdvancePaid > 0 && (
                                     refundAmount > 0 ? (
                                         <div className="flex items-center gap-1.5 font-bold text-xs bg-amber-100 text-amber-950 border border-amber-400 px-3 py-1 rounded shadow-2xs">
                                             <span className="text-amber-800">★ Excess Advance:</span>
-                                            <span className="font-extrabold text-amber-950">Refund ₹{refundAmount.toLocaleString()} to Patient</span>
+                                            <span className="font-extrabold text-amber-950">Refund ₹{refundAmount.toLocaleString('en-IN')} to Patient</span>
                                         </div>
                                     ) : (
                                         <div className="flex items-center gap-2 font-bold text-xs bg-emerald-50 text-emerald-900 border border-emerald-300 px-2.5 py-1 rounded shadow-2xs">
-                                            <span>Auto-Deducted from Advance: -₹{advanceAdjusted.toLocaleString()}</span>
+                                            <span>Auto-Deducted from Advance: -₹{advanceAdjusted.toLocaleString('en-IN')}</span>
                                             {effectiveReceivable === 0 && (
-                                                <span className="text-emerald-700 text-[11px] font-semibold">(100% Covered • Wallet Bal: ₹{(totalAdvancePaid - advanceAdjusted).toLocaleString()})</span>
+                                                <span className="text-emerald-700 text-[11px] font-semibold">(100% Covered • Wallet Bal: ₹{(totalAdvancePaid - advanceAdjusted).toLocaleString('en-IN')})</span>
                                             )}
                                         </div>
                                     )
@@ -2532,7 +3129,7 @@ export default function InvestigationBillingScreen({
                 )}
 
                 {/* ── Section 2: Prescribed Tests Table with Remove Feature ── */}
-                <div className="border border-slate-200 rounded overflow-hidden shadow-2xs">
+                <div className="border border-slate-200 rounded shadow-2xs">
                     {patientType === 'IP' && (
                         <div className="bg-slate-100/90 border-b border-slate-200 px-3 py-1.5 flex flex-wrap items-center justify-between gap-1 text-xs">
                             <span className="font-bold text-slate-800 flex items-center gap-1.5 flex-wrap">
@@ -2546,7 +3143,7 @@ export default function InvestigationBillingScreen({
                                 </span>
                                 {ipBillingAction === 'SETTLEMENT' && (
                                     <span className="text-[11px] font-bold text-teal-800 bg-teal-50 px-2 py-0.5 rounded border border-teal-200">
-                                        {items.filter(it => !it.isAlreadyPaid && settlementSelectedIds.has(it.id)).length} of {items.filter(it => !it.isAlreadyPaid).length} Selected (₹{grossAmount.toLocaleString()})
+                                        {items.filter(it => !it.isAlreadyPaid && settlementSelectedIds.has(it.id)).length} of {items.filter(it => !it.isAlreadyPaid).length} Selected (₹{grossAmount.toLocaleString('en-IN')})
                                     </span>
                                 )}
                             </span>
@@ -2567,7 +3164,7 @@ export default function InvestigationBillingScreen({
                         </div>
                     )}
                     {/* Table Header & Rows */}
-                    <div className="overflow-x-auto">
+                    <div className="overflow-visible">
                         <table className="w-full border-collapse text-xs">
                             <thead>
                                 <tr className="bg-slate-100/90 border-b border-slate-200 text-slate-700 font-bold uppercase text-[11px] text-left">
@@ -2720,7 +3317,28 @@ export default function InvestigationBillingScreen({
                                                     {patientType === 'IP' && selectedAdmissionId ? (
                                                         <>
                                                             <td className="py-1.5 px-3 text-right font-mono text-slate-700 font-semibold">
-                                                                {Number(item.daysQty || 1).toFixed(1)}
+                                                                {item.id.startsWith('new-') ? (
+                                                                    <input
+                                                                        type="number"
+                                                                        min="0.5"
+                                                                        step="0.5"
+                                                                        value={item.daysQty ?? 1}
+                                                                        onChange={(e) => {
+                                                                            const qty = Math.max(0.5, parseFloat(e.target.value) || 1);
+                                                                            const updated = [...items];
+                                                                            updated[index].daysQty = qty;
+                                                                            const unitRate = Number(updated[index].rate ?? 0);
+                                                                            if (unitRate > 0) {
+                                                                                updated[index].cost = Math.round(qty * unitRate * 100) / 100;
+                                                                            }
+                                                                            setItems(updated);
+                                                                        }}
+                                                                        className="w-16 px-1.5 py-0.5 border border-teal-300 focus:border-teal-600 rounded text-right font-mono font-bold text-slate-900 bg-white text-xs focus:outline-none"
+                                                                        title="Edit Days / Qty / Hours"
+                                                                    />
+                                                                ) : (
+                                                                    Number(item.daysQty || 1).toFixed(1)
+                                                                )}
                                                             </td>
                                                             <td className="py-1.5 px-3 text-right font-mono text-slate-700 font-semibold">
                                                                 {Number(item.rate ?? item.cost ?? 0).toFixed(2)}
@@ -2825,32 +3443,157 @@ export default function InvestigationBillingScreen({
                                                     setAddTestSearch(e.target.value);
                                                     setShowCatalogDropdown(true);
                                                 }}
-                                                onFocus={() => {
-                                                    if (addTestSearch.trim()) setShowCatalogDropdown(true);
+                                                onFocus={() => setShowCatalogDropdown(true)}
+                                                onClick={() => setShowCatalogDropdown(true)}
+                                                onBlur={() => setTimeout(() => setShowCatalogDropdown(false), 150)}
+                                                onKeyDown={(e) => {
+                                                    if (e.key === 'Escape') {
+                                                        setAddTestSearch('');
+                                                        setShowCatalogDropdown(false);
+                                                    } else if (e.key === 'Enter' && addTestSearch.trim()) {
+                                                        e.preventDefault();
+                                                        if (filteredMasterTests.length > 0) {
+                                                            handleAddCatalogTest(filteredMasterTests[0]);
+                                                        } else {
+                                                            handleAddCustomTest(addTestSearch);
+                                                        }
+                                                    }
                                                 }}
-                                                placeholder="+ Click or type here to add another diagnostic test..."
-                                                className="w-full bg-white border border-teal-300 rounded px-3 py-1.5 text-xs font-medium text-slate-900 focus:outline-none focus:ring-1 focus:ring-teal-600"
+                                                placeholder={
+                                                    lockPatientType && patientType === 'IP'
+                                                        ? '+ Click or type to add Monitor, Nurse Fee, Doctor Fee, Procedure, Test, Room, or any Charge...'
+                                                        : '+ Click or type here to add another diagnostic test...'
+                                                }
+                                                className="w-full bg-white border border-teal-300 rounded pl-3 pr-8 py-1.5 text-xs font-medium text-slate-900 focus:outline-none focus:ring-1 focus:ring-teal-600"
                                             />
 
-                                            {/* Autocomplete Dropdown */}
-                                            {showCatalogDropdown && filteredMasterTests.length > 0 && (
-                                                <div className="absolute top-full left-0 right-0 z-50 mt-1 max-h-52 overflow-y-auto bg-white border border-slate-300 rounded shadow-xl divide-y divide-slate-100">
-                                                    {filteredMasterTests.map((test) => (
-                                                        <div
-                                                            key={test.id}
+                                            {/* Clear / Cancel (X) button inside field box */}
+                                            {(addTestSearch || showCatalogDropdown) && (
+                                                <button
+                                                    type="button"
+                                                    onMouseDown={(e) => {
+                                                        e.preventDefault();
+                                                        setAddTestSearch('');
+                                                        setShowCatalogDropdown(false);
+                                                    }}
+                                                    className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 flex items-center justify-center rounded-full text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                                                    title="Clear & close"
+                                                >
+                                                    <X size={13} />
+                                                </button>
+                                            )}
+
+                                            {/* Full Catalog Dropdown + IP Category Tabs + Type-to-Filter + Custom Add */}
+                                            {showCatalogDropdown && (filteredMasterTests.length > 0 || addTestSearch.trim() || (lockPatientType && patientType === 'IP')) && (
+                                                <div className="absolute top-full left-0 right-0 z-50 mt-1 max-h-72 overflow-y-auto bg-white border border-slate-300 rounded shadow-xl divide-y divide-slate-100">
+                                                    {/* Multi-select header bar */}
+                                                    <div
+                                                        onMouseDown={(e) => e.preventDefault()}
+                                                        className="sticky top-0 z-20 bg-slate-50 border-b border-slate-200 px-3 py-1.5 flex items-center justify-between text-[11px]"
+                                                    >
+                                                        <span className="font-semibold text-slate-600">
+                                                            Click tests to select multiple ({items.length} added)
+                                                        </span>
+                                                        <button
+                                                            type="button"
                                                             onMouseDown={(e) => {
                                                                 e.preventDefault();
-                                                                handleAddCatalogTest(test);
+                                                                setAddTestSearch('');
+                                                                setShowCatalogDropdown(false);
                                                             }}
-                                                            className="p-2 hover:bg-teal-50 cursor-pointer flex items-center justify-between text-xs transition-colors"
+                                                            className="px-2.5 py-0.5 bg-teal-700 hover:bg-teal-800 text-white font-bold rounded text-[10px] cursor-pointer transition-colors"
                                                         >
-                                                            <div>
-                                                                <p className="font-bold text-slate-900">{test.testName}</p>
-                                                                <span className="text-[10px] text-slate-500">{test.category}</span>
-                                                            </div>
-                                                            <span className="font-mono font-bold text-teal-900">₹{test.price}</span>
+                                                            Done
+                                                        </button>
+                                                    </div>
+                                                    {lockPatientType && patientType === 'IP' && (
+                                                        <div
+                                                            onMouseDown={(e) => e.preventDefault()}
+                                                            className="sticky top-[29px] z-10 bg-slate-50 border-b border-slate-200 px-2 py-1.5 flex flex-wrap gap-1"
+                                                        >
+                                                            {([
+                                                                { key: 'ALL', label: 'All' },
+                                                                { key: 'EQUIPMENTS', label: 'Equipments (Monitor)' },
+                                                                { key: 'NURSING CHARGE', label: 'Nurse Fee' },
+                                                                { key: 'PROFESSIONAL CHARGES', label: 'Doctor Fee' },
+                                                                { key: 'PROCEDURE CHARGES', label: 'Procedures' },
+                                                                { key: 'INVESTIGATIONS', label: 'Tests' },
+                                                                { key: 'ROOM CHARGES', label: 'Room' },
+                                                                { key: 'Others', label: 'Others' }
+                                                            ] as const).map(tab => (
+                                                                <button
+                                                                    key={tab.key}
+                                                                    type="button"
+                                                                    onClick={() => setIpCatalogFilter(tab.key)}
+                                                                    className={`px-2 py-0.5 rounded text-[10px] font-bold transition-colors cursor-pointer ${ipCatalogFilter === tab.key
+                                                                        ? 'bg-teal-700 text-white'
+                                                                        : 'bg-white text-slate-600 border border-slate-300 hover:bg-teal-50 hover:text-teal-800'
+                                                                    }`}
+                                                                >
+                                                                    {tab.label}
+                                                                </button>
+                                                            ))}
                                                         </div>
-                                                    ))}
+                                                    )}
+                                                    {filteredMasterTests.map((test) => {
+                                                        const pricing = resolveCatalogItemPricing(test);
+                                                        const isSelected = items.some(
+                                                            (it) => (it.testName || '').toLowerCase() === (test.testName || '').toLowerCase() && !it.isAlreadyPaid
+                                                        );
+                                                        return (
+                                                            <div
+                                                                key={test.id}
+                                                                onMouseDown={(e) => {
+                                                                    e.preventDefault();
+                                                                    handleAddCatalogTest(test, true);
+                                                                }}
+                                                                className={`p-2 cursor-pointer flex items-center justify-between text-xs transition-colors ${
+                                                                    isSelected
+                                                                        ? 'bg-teal-50/80 hover:bg-teal-100/70'
+                                                                        : 'hover:bg-teal-50'
+                                                                }`}
+                                                            >
+                                                                <div className="flex items-center gap-2.5 min-w-0">
+                                                                    <input
+                                                                        type="checkbox"
+                                                                        checked={isSelected}
+                                                                        readOnly
+                                                                        className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700 accent-teal-700 pointer-events-none shrink-0"
+                                                                    />
+                                                                    <div className="min-w-0">
+                                                                        <p className={`font-bold truncate ${isSelected ? 'text-teal-900' : 'text-slate-900'}`}>{test.testName}</p>
+                                                                        <span className="text-[10px] text-slate-500">
+                                                                            {test.category}{test.billSection ? ` • ${test.billSection}` : ''}{test.code ? ` • ${test.code}` : ''}
+                                                                        </span>
+                                                                    </div>
+                                                                </div>
+                                                                <span className="font-mono font-bold text-teal-900 text-right shrink-0 ml-2">
+                                                                    {pricing.total > 0
+                                                                        ? (pricing.isRoomBased && pricing.qty > 1
+                                                                            ? `₹${pricing.rate}/d × ${pricing.qty}d = ₹${pricing.total}`
+                                                                            : `₹${pricing.total}`)
+                                                                        : 'Enter ₹'}
+                                                                </span>
+                                                            </div>
+                                                        );
+                                                    })}
+                                                    {addTestSearch.trim() && !filteredMasterTests.some(
+                                                        t => (t.testName || '').toLowerCase() === addTestSearch.trim().toLowerCase()
+                                                    ) && (
+                                                        <div
+                                                            onMouseDown={(e) => {
+                                                                e.preventDefault();
+                                                                handleAddCustomTest(addTestSearch);
+                                                            }}
+                                                            className="p-2 bg-teal-50/70 hover:bg-teal-100 cursor-pointer flex items-center justify-between text-xs text-teal-900 font-semibold transition-colors"
+                                                        >
+                                                            <span className="flex items-center gap-1.5">
+                                                                <Plus size={13} />
+                                                                Add &quot;{addTestSearch.trim()}&quot; as custom test / procedure
+                                                            </span>
+                                                            <span className="text-[10px] font-normal text-teal-700">Enter ₹ manually</span>
+                                                        </div>
+                                                    )}
                                                 </div>
                                             )}
                                         </div>
@@ -2890,22 +3633,25 @@ export default function InvestigationBillingScreen({
 
                     {/* Top Row: Discount, Amount Receivable & Amount Received */}
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2.5 border-b border-slate-200">
-                        {/* Discount Fields */}
+                        {/* Discount Fields (Amount ₹) */}
                         <div className="flex items-center gap-2.5 text-xs">
                             <div className="flex items-center gap-1.5">
-                                <span className="font-semibold text-slate-700">Discount %:</span>
+                                <span className="font-semibold text-slate-700">Discount (₹):</span>
                                 <input
                                     type="number"
-                                    value={discountPercent || ''}
+                                    min="0"
+                                    value={discountAmount || ''}
                                     placeholder="0"
                                     onChange={(e) => {
-                                        const val = Math.max(0, Math.min(100, Number(e.target.value) || 0));
-                                        setDiscountPercent(val);
+                                        const raw = Math.max(0, Number(e.target.value) || 0);
+                                        const val = grossAmount > 0 ? Math.min(grossAmount, raw) : raw;
+                                        setDiscountPercent(0);
+                                        setDiscountAmount(val);
                                     }}
-                                    className="w-16 bg-white border border-slate-300 rounded px-2 py-1 text-xs font-mono font-bold text-center focus:outline-none focus:border-teal-500 shadow-2xs"
+                                    className="w-24 bg-white border border-slate-300 rounded px-2 py-1 text-xs font-mono font-bold text-right focus:outline-none focus:border-teal-500 shadow-2xs"
                                 />
                             </div>
-                            {discountPercent > 0 && (
+                            {discountAmount > 0 && (
                                 <span className="font-mono font-bold text-rose-600">
                                     - ₹{calculatedDiscountAmount.toFixed(2)}
                                 </span>
@@ -2937,7 +3683,7 @@ export default function InvestigationBillingScreen({
                                         </span>
                                         {patientType === 'IP' && totalAdvancePaid > 0 && effectiveReceivable === 0 && (
                                             <span className="text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded text-[11px] font-bold">
-                                                ✓ Covered 100% by Advance (Wallet Bal: ₹{(totalAdvancePaid - advanceAdjusted).toLocaleString()})
+                                                ✓ Covered 100% by Advance (Wallet Bal: ₹{(totalAdvancePaid - advanceAdjusted).toLocaleString('en-IN')})
                                             </span>
                                         )}
                                     </>
@@ -2996,7 +3742,7 @@ export default function InvestigationBillingScreen({
                                                 className="accent-teal-700"
                                             />
                                             <span className="text-teal-900 font-bold">
-                                                Bill Prescribed Tests & Treatments ({ipPrescribedItems.length} items • ₹{ipPrescribedItems.reduce((acc, it) => acc + (Number(it.cost) || 0), 0).toLocaleString()})
+                                                Bill Prescribed Tests & Treatments ({ipPrescribedItems.length} items • ₹{ipPrescribedItems.reduce((acc, it) => acc + (Number(it.cost) || 0), 0).toLocaleString('en-IN')})
                                             </span>
                                         </label>
                                     )}
@@ -3029,7 +3775,7 @@ export default function InvestigationBillingScreen({
                                                 onClick={() => handleAdvanceAmountChange(String(Math.max(0, grossAmount - totalAdvancePaid)))}
                                                 className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded text-xs font-semibold transition cursor-pointer"
                                             >
-                                                Full Balance (₹{Math.max(0, grossAmount - totalAdvancePaid).toLocaleString()})
+                                                Full Balance (₹{Math.max(0, grossAmount - totalAdvancePaid).toLocaleString('en-IN')})
                                             </button>
                                         )}
                                         {[5000, 10000, 20000, 25000, 50000].map(amt => (
@@ -3042,7 +3788,7 @@ export default function InvestigationBillingScreen({
                                                         : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300'
                                                     }`}
                                             >
-                                                ₹{amt.toLocaleString()}
+                                                ₹{amt.toLocaleString('en-IN')}
                                             </button>
                                         ))}
                                     </div>
@@ -3121,18 +3867,31 @@ export default function InvestigationBillingScreen({
                                     />
                                 </div>
 
-                                {split.paymentMode !== 'Cash' && (
-                                    <div className="flex items-center gap-1.5">
-                                        <span className="text-slate-500 text-[11px]">Txn ID:</span>
-                                        <input
-                                            type="text"
-                                            value={split.transactionId || ''}
-                                            placeholder="e.g. 56481321654"
-                                            onChange={(e) => updateSplit(index, 'transactionId', e.target.value)}
-                                            className="w-36 bg-white border border-slate-300 rounded px-2.5 py-1.5 text-xs font-mono text-slate-800 focus:outline-none focus:border-teal-500 shadow-2xs"
-                                        />
-                                    </div>
-                                )}
+                                {split.paymentMode !== 'Cash' && (() => {
+                                    const isTxnActive = paymentModeOption === 'Single'
+                                        ? effectiveReceivable > 0
+                                        : Number(split.amount) > 0;
+                                    const isTxnMissing = isTxnActive && !(split.transactionId || '').trim();
+                                    return (
+                                        <div className="flex items-center gap-1.5">
+                                            <span className="text-slate-800 text-[11px] font-bold">
+                                                Txn ID<span className="text-rose-500">*</span> :
+                                            </span>
+                                            <input
+                                                type="text"
+                                                required={isTxnActive}
+                                                value={split.transactionId || ''}
+                                                placeholder="Required (e.g. 56481321654)"
+                                                onChange={(e) => updateSplit(index, 'transactionId', e.target.value)}
+                                                className={`w-40 bg-white border rounded px-2.5 py-1.5 text-xs font-mono text-slate-800 focus:outline-none shadow-2xs ${
+                                                    isTxnMissing
+                                                        ? 'border-rose-400 focus:border-rose-600 ring-1 ring-rose-300 bg-rose-50/30'
+                                                        : 'border-slate-300 focus:border-teal-500'
+                                                }`}
+                                            />
+                                        </div>
+                                    );
+                                })()}
 
                                 {paymentModeOption === 'Multiple' && splits.length > 2 && (
                                     <button
@@ -3182,46 +3941,77 @@ export default function InvestigationBillingScreen({
                     </div>
 
                     {/* Action Buttons: Confirm Received & Cancel */}
-                    <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-start gap-3">
-                        <button
-                            type="button"
-                            onClick={handleConfirmPayment}
-                            disabled={isSaving || (patientType === 'OP' && items.length === 0) || !selectedPatientId || (patientType === 'IP' && ipBillingAction === 'SETTLEMENT' && items.filter(it => settlementSelectedIds.has(it.id)).length === 0)}
-                            className={`px-8 py-2.5 text-white text-xs font-bold rounded-lg shadow-xs transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2 ${refundAmount > 0
-                                    ? 'bg-amber-600 hover:bg-amber-700'
-                                    : (patientType === 'IP'
-                                        ? 'bg-teal-700 hover:bg-teal-800'
-                                        : 'bg-[#ea580c] hover:bg-[#c2410c]')
-                                }`}
-                        >
-                            <span>
-                                {isSaving
-                                    ? 'Processing...'
-                                    : (patientType === 'IP'
-                                        ? (ipBillingAction === 'PRESCRIBED_TESTS'
-                                            ? (effectiveReceivable === 0
-                                                ? `Confirm & Deduct from Advance (₹0.00) (F2)`
-                                                : `Collect ₹${effectiveReceivable.toFixed(2)} & Bill Tests (F2)`)
-                                            : ipBillingAction === 'ADVANCE'
-                                                ? `Collect Advance Deposit (₹${Number(advanceDepositInput || 0).toLocaleString()}) (F2)`
-                                                : (refundAmount > 0
-                                                    ? `Refund ₹${refundAmount.toFixed(2)} to Patient & Settle Stay (F2)`
-                                                    : (effectiveReceivable === 0
-                                                        ? `Confirm & Settle against Advance (₹${grossAmount.toFixed(2)}) (F2)`
-                                                        : `Collect ₹${effectiveReceivable.toFixed(2)} & Settle Stay (F2)`)))
-                                        : `Confirm Received (₹${effectiveReceivable.toFixed(2)}) (F2)`)}
-                            </span>
-                        </button>
+                    {(() => {
+                        const isAdvanceCovered = patientType === 'IP' && effectiveReceivable === 0;
+                        const missingTxnId = !isAdvanceCovered && (
+                            paymentModeOption === 'Single'
+                                ? (effectiveReceivable > 0 && splits[0]?.paymentMode !== 'Cash' && !(splits[0]?.transactionId || '').trim())
+                                : splits.some(s => Number(s.amount) > 0 && s.paymentMode !== 'Cash' && !(s.transactionId || '').trim())
+                        );
+                        return (
+                            <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-start gap-3">
+                                <button
+                                    type="button"
+                                    onClick={handleConfirmPayment}
+                                    disabled={isSaving || missingTxnId || (patientType === 'OP' && items.length === 0) || !selectedPatientId || (patientType === 'IP' && ipBillingAction === 'SETTLEMENT' && items.filter(it => settlementSelectedIds.has(it.id)).length === 0)}
+                                    className={`px-8 py-2.5 text-white text-xs font-bold rounded-lg shadow-xs transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2 ${refundAmount > 0
+                                            ? 'bg-amber-600 hover:bg-amber-700'
+                                            : (patientType === 'IP'
+                                                ? 'bg-teal-700 hover:bg-teal-800'
+                                                : 'bg-[#ea580c] hover:bg-[#c2410c]')
+                                        }`}
+                                >
+                                    <span>
+                                        {isSaving
+                                            ? 'Processing...'
+                                            : (patientType === 'IP'
+                                                ? (ipBillingAction === 'PRESCRIBED_TESTS'
+                                                    ? (effectiveReceivable === 0
+                                                        ? `Confirm & Deduct from Advance (₹0.00) (F2)`
+                                                        : `Collect ₹${effectiveReceivable.toFixed(2)} & Bill Tests (F2)`)
+                                                    : ipBillingAction === 'ADVANCE'
+                                                        ? `Collect Advance Deposit (₹${Number(advanceDepositInput || 0).toLocaleString('en-IN')}) (F2)`
+                                                        : (refundAmount > 0
+                                                            ? `Refund ₹${refundAmount.toFixed(2)} to Patient & Settle Stay (F2)`
+                                                            : (effectiveReceivable === 0
+                                                                ? `Confirm & Settle against Advance (₹${grossAmount.toFixed(2)}) (F2)`
+                                                                : `Collect ₹${effectiveReceivable.toFixed(2)} & Settle Stay (F2)`)))
+                                                : `Confirm Received (₹${effectiveReceivable.toFixed(2)}) (F2)`)}
+                                    </span>
+                                </button>
+
+                                {missingTxnId && (
+                                    <span className="text-[11px] font-semibold text-rose-600">
+                                        * Txn ID is compulsory for non-cash payment types
+                                    </span>
+                                )}
 
                         {patientType === 'IP' && selectedAdmissionId && items.length > 0 && (
-                            <button
-                                type="button"
-                                onClick={() => setShowIpBillReportModal(true)}
-                                className="px-5 py-2.5 bg-slate-800 hover:bg-slate-900 text-white rounded-lg text-xs font-bold shadow-xs transition-colors cursor-pointer flex items-center gap-1.5"
-                            >
-                                <Printer size={14} />
-                                <span>Print IP Bill</span>
-                            </button>
+                            <>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setIpReportTitle('PRELIMINARY BILL');
+                                        setShowIpBillReportModal(true);
+                                    }}
+                                    className="px-5 py-2.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold shadow-xs transition-colors cursor-pointer flex items-center gap-1.5"
+                                    title="Print Preliminary Bill (without settling)"
+                                >
+                                    <Printer size={14} />
+                                    <span>Preliminary Bill</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setIpReportTitle('IN PATIENT BILL');
+                                        setShowIpBillReportModal(true);
+                                    }}
+                                    className="px-5 py-2.5 bg-slate-800 hover:bg-slate-900 text-white rounded-lg text-xs font-bold shadow-xs transition-colors cursor-pointer flex items-center gap-1.5"
+                                >
+                                    <Printer size={14} />
+                                    <span>Print IP Bill</span>
+                                </button>
+                            </>
                         )}
 
                         {onClose && (
@@ -3233,7 +4023,9 @@ export default function InvestigationBillingScreen({
                                 Cancel
                             </button>
                         )}
-                    </div>
+                            </div>
+                        );
+                    })()}
                 </div>
             </div>
             )}
@@ -3281,6 +4073,7 @@ export default function InvestigationBillingScreen({
                     <IPBillReportModal
                         isOpen={showIpBillReportModal}
                         onClose={() => setShowIpBillReportModal(false)}
+                        reportTitle={ipReportTitle}
                         patient={{
                             ipNo: ipAdmissionMeta.ipNo || opIpNo,
                             patName: patientName,
@@ -3332,7 +4125,7 @@ export default function InvestigationBillingScreen({
                                     <p className="text-[11px] text-indigo-700">Credited towards inpatient stay charges</p>
                                 </div>
                                 <span className="font-mono text-base font-black text-indigo-900">
-                                    ₹{totalAdvancePaid.toLocaleString()}
+                                    ₹{totalAdvancePaid.toLocaleString('en-IN')}
                                 </span>
                             </div>
 
@@ -3371,7 +4164,7 @@ export default function InvestigationBillingScreen({
                                                     </span>
                                                 </td>
                                                 <td className="py-2 px-3 text-right font-mono font-bold text-indigo-900">
-                                                    ₹{Number(req.amount || 0).toLocaleString()}
+                                                    ₹{Number(req.amount || 0).toLocaleString('en-IN')}
                                                 </td>
                                             </tr>
                                         ))}

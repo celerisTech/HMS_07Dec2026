@@ -4,11 +4,13 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { paymentSchema, paymentQuerySchema } from '@/lib/validations/billing';
 import { PaymentMode, BillType } from 'prisma-client-custom';
+import { getServerHospitalTimezone } from '@/lib/services/hospital-time.service';
+import { getHospitalDayRange, getHospitalTodayYMD } from '@/lib/utils/time';
 
 // Generate unique payment ID: PAY-YYYYMMDD-XXXX
 async function generatePaymentId(): Promise<string> {
-  const today = new Date();
-  const dateStr = today.toISOString().split('T')[0].replace(/-/g, '');
+  const hospitalTz = await getServerHospitalTimezone();
+  const dateStr = getHospitalTodayYMD(hospitalTz).replace(/-/g, '');
   const prefix = `PAY-${dateStr}-`;
 
   // Find the last payment ID for today
@@ -192,18 +194,15 @@ async function _hms_GET(request: NextRequest) {
 
     const where: any = {};
 
-    // Date range filter
+    // Date range filter (in Hospital Timezone)
     if (validatedQuery.from || validatedQuery.to) {
+      const hospitalTz = await getServerHospitalTimezone();
       where.paymentDate = {};
       if (validatedQuery.from) {
-        const fromDate = new Date(validatedQuery.from);
-        fromDate.setHours(0, 0, 0, 0);
-        where.paymentDate.gte = fromDate;
+        where.paymentDate.gte = getHospitalDayRange(validatedQuery.from, hospitalTz).start;
       }
       if (validatedQuery.to) {
-        const toDate = new Date(validatedQuery.to);
-        toDate.setHours(23, 59, 59, 999);
-        where.paymentDate.lte = toDate;
+        where.paymentDate.lte = getHospitalDayRange(validatedQuery.to, hospitalTz).end;
       }
     }
 
