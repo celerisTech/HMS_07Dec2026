@@ -43,7 +43,9 @@ export const dashboardService = {
     /**
      * Get dashboard analytics
      */
-    async getAnalytics(dateOrRange?: string | { date?: string; startDate?: string; endDate?: string }): Promise<DashboardAnalytics | null> {
+    async getAnalytics(
+        dateOrRange?: string | { date?: string; startDate?: string; endDate?: string; fresh?: boolean }
+    ): Promise<DashboardAnalytics | null> {
         try {
             const params = new URLSearchParams();
             if (typeof dateOrRange === 'string') {
@@ -54,6 +56,9 @@ export const dashboardService = {
                     params.set('endDate', dateOrRange.endDate);
                 } else if (dateOrRange.date) {
                     params.set('date', dateOrRange.date);
+                }
+                if (dateOrRange.fresh) {
+                    params.set('fresh', 'true');
                 }
             }
             const qs = params.toString();

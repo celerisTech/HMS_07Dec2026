@@ -39,6 +39,7 @@ export interface CaseSheetTreatmentItem {
   quantity?: number;
   rate?: number;
   notes?: string;
+  expectedDate?: string;
 }
 
 export interface OPCaseSheetData {
@@ -729,9 +730,23 @@ export function generateOPCaseSheetHtml(data: OPCaseSheetData): string {
   }).join('');
 
   // Remarks content (Treatments advised in Treatment tab + notes)
+  const formatExpectedDate = (raw?: string) => {
+    const val = (raw || '').trim();
+    if (!val) return '';
+    const match = val.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (match) return `${match[3]}-${match[2]}-${match[1]}`;
+    return val;
+  };
+
   const treatments = d.treatments || [];
   const treatmentSummary = treatments.length > 0
-    ? treatments.map(t => `${t.treatmentName}${t.quantity ? ` (${t.quantity})` : ''}`).join(', ')
+    ? treatments.map(t => {
+        const qtyStr = t.quantity ? ` (${t.quantity})` : '';
+        const notesStr = t.notes && t.notes.trim() ? ` - ${t.notes.trim()}` : '';
+        const expStr = formatExpectedDate(t.expectedDate);
+        const dateStr = expStr ? ` [Exp: ${expStr}]` : '';
+        return `${t.treatmentName}${qtyStr}${notesStr}${dateStr}`;
+      }).join(', ')
     : '';
   const cleanTreatmentNotes = (d.treatmentNotes || '')
     .replace(/<[^>]+>/g, ' ')

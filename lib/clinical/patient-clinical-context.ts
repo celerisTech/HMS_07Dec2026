@@ -154,6 +154,13 @@ export function extractComorbidityFlags(patient: Record<string, unknown> | null 
       if (op.notes && typeof op.notes === 'string' && op.notes.trim().startsWith('{')) {
         try {
           const opNotes = JSON.parse(op.notes);
+          if (Array.isArray(opNotes?.comorbidities)) {
+            opNotes.comorbidities.forEach((c: unknown) => {
+              if (typeof c === 'string' && c.trim() && c !== 'OTHERS') {
+                preExistingDiseasesList.push(c.trim());
+              }
+            });
+          }
           if (opNotes?.familyHistory && typeof opNotes.familyHistory === 'string' && familyHistoryList.length === 0) {
             familyHistoryList.push(opNotes.familyHistory);
           }
@@ -174,7 +181,7 @@ export function extractComorbidityFlags(patient: Record<string, unknown> | null 
     });
   }
 
-  const combinedConditions = `${preExistingDiseasesList.join(' ')} ${chronicConditionsList.join(' ')} ${familyHistoryList.join(' ')}`.toLowerCase();
+  const combinedConditions = `${preExistingDiseasesList.join(' ')} ${chronicConditionsList.join(' ')}`.toLowerCase();
 
   // Pattern detection for standard clinical comorbidities
   const hasDM = /\b(diabetes|dm|t2dm|t1dm|sugar|diabetic|iddm|niddm)\b/i.test(combinedConditions);

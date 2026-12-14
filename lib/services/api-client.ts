@@ -61,6 +61,7 @@ class ApiClient {
             const requestOptions: RequestInit = {
                 method,
                 headers: requestHeaders,
+                ...(method === 'GET' ? { cache: 'no-store' as RequestCache } : {}),
             };
 
             if (body && method !== 'GET') {

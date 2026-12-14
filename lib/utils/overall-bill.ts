@@ -25,6 +25,7 @@ export interface OverallBillSummary {
   netTotal: number;
   paidAmount: number;
   pendingAmount: number;
+  refundPendingAmount?: number;
   paymentStatus: 'PAID' | 'PARTIAL' | 'PENDING';
   invoiceNumbers: string[];
   primaryInvoiceNumber: string;
@@ -58,6 +59,7 @@ export function computeOverallBill(visit: any): OverallBillSummary {
 
   let hasConsultationItem = false;
   let totalDiscount = 0;
+  let refundPendingAmount = 0;
 
   const paymentRequests: any[] = Array.isArray(visit.paymentRequests) ? visit.paymentRequests : [];
   const bills: any[] = Array.isArray(visit.bills) ? visit.bills : [];
@@ -204,6 +206,26 @@ export function computeOverallBill(visit: any): OverallBillSummary {
           date: pr.confirmedAt || pr.createdAt,
         });
       }
+    } else if (pType === 'DOCTOR_CHANGE_EXTRA') {
+      if (!isPaid && (pr.status || '').toUpperCase() === 'PENDING') {
+        items.push({
+          id: pr.id || `pr-doc-extra-${items.length}`,
+          category: 'CONSULTATION',
+          categoryLabel: 'Doctor Change Balance',
+          description: pr.notes || `Doctor Change Balance - ${pr.doctorName || 'Doctor'}`,
+          quantity: 1,
+          unitPrice: amount,
+          amount: amount,
+          status: 'PENDING',
+          refNumber: pr.requestNumber,
+          paymentMode: pr.paymentMode,
+          date: pr.createdAt,
+        });
+      }
+    } else if (pType === 'DOCTOR_CHANGE_REFUND') {
+      if (!isPaid && (pr.status || '').toUpperCase() === 'PENDING') {
+        refundPendingAmount += amount;
+      }
     } else if (pType === 'DIAGNOSTIC') {
       // Diagnostic tests are already handled by bills and diagnosticOrders!
       // Do not add superseded diagnostic payment requests.
@@ -296,6 +318,7 @@ export function computeOverallBill(visit: any): OverallBillSummary {
     netTotal,
     paidAmount,
     pendingAmount,
+    refundPendingAmount,
     paymentStatus,
     invoiceNumbers,
     primaryInvoiceNumber,

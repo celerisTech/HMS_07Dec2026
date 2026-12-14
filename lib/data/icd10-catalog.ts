@@ -745,8 +745,8 @@ export const ICD10_MASTER_DATA: ICD10Entry[] = [
 // Helper to search ICD-10 entries in memory
 export function searchICD10InMemory(query: string, category: string = 'All', limit: number = 30): ICD10Entry[] {
   const q = query.trim().toLowerCase();
-  
-  return ICD10_MASTER_DATA.filter((item) => {
+
+  const filtered = ICD10_MASTER_DATA.filter((item) => {
     const matchesCat = category === 'All' || item.category === category || item.chapter.toLowerCase().includes(category.toLowerCase());
     if (!matchesCat) return false;
 
@@ -755,10 +755,40 @@ export function searchICD10InMemory(query: string, category: string = 'All', lim
     return (
       item.code.toLowerCase().includes(q) ||
       item.description.toLowerCase().includes(q) ||
+      `${item.code} - ${item.description}`.toLowerCase().includes(q) ||
       item.section.toLowerCase().includes(q) ||
       item.sectionRef.toLowerCase().includes(q) ||
       item.chapter.toLowerCase().includes(q) ||
       (item.subSection && item.subSection.toLowerCase().includes(q))
     );
-  }).slice(0, limit);
+  });
+
+  if (!q) return filtered.slice(0, limit);
+
+  const scoreItem = (item: ICD10Entry): number => {
+    const code = item.code.toLowerCase();
+    const desc = item.description.toLowerCase();
+    const codeDesc = `${code} - ${desc}`;
+    const sec = item.section.toLowerCase();
+    const sub = (item.subSection || '').toLowerCase();
+    const secRef = item.sectionRef.toLowerCase();
+
+    if (code === q || codeDesc === q) return 1000;
+    if (code.startsWith(q) || codeDesc.startsWith(q)) return 800;
+
+    // Strip leading "CODE - " from section for clean name matching
+    const secName = sec.replace(/^[a-z0-9.]+\s*-\s*/i, '').trim();
+    if (desc === q || secName === q) return 600;
+    if (desc.includes(q) && sec.includes(q)) return 500;
+    if (desc.includes(q) || sec.includes(q)) return 400;
+    if (sub.includes(q)) return 200;
+    if (secRef.includes(q)) return 50;
+    return 10;
+  };
+
+  return filtered
+    .map((item, idx) => ({ item, score: scoreItem(item), idx }))
+    .sort((a, b) => b.score - a.score || a.idx - b.idx)
+    .slice(0, limit)
+    .map((x) => x.item);
 }

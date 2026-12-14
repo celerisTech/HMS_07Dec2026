@@ -3930,18 +3930,35 @@ function generateDrugChartComplete3PageHtml(options: GeneratedPrintOptions): str
     const maxIv = Math.max(8, ivFluids.length);
     for (let i = 0; i < maxIv; i++) {
       const iv = ivFluids[i] || {};
+      const isStopped = iv.status === 'STOPPED' || Boolean(iv.stoppedReason);
+      const givenLog = iv.givenLog || iv.slotLogs?.morning || iv.slotLogs?.noon || iv.slotLogs?.evening || iv.slotLogs?.night;
+      const givenDisplay = givenLog
+        ? `${givenLog.time || ''}${givenLog.nurse ? ` (${givenLog.nurse})` : ''}`
+        : (isStopped ? 'Stopped' : '');
+      const sessionsText = Array.isArray(iv.infusionSessions) && iv.infusionSessions.length > 0
+        ? iv.infusionSessions.map((s: any) => s.stopTime ? `${s.startTime}→${s.stopTime}` : `${s.startTime} (Run)`).join(', ')
+        : '';
+      const stopDisplay = [
+        iv.stopDateTime || iv.stoppedDate || '',
+        iv.stopLog?.nurse || iv.stoppedBy ? `(${iv.stopLog?.nurse || iv.stoppedBy})` : ''
+      ].filter(Boolean).join(' ');
+
       rows.push(`
-        <tr style="height: 16px;">
-          <td style="border: 1px solid #000; text-align: center; font-size: 8px;">${iv.date || ''}</td>
-          <td style="border: 1px solid #000; text-align: center; font-size: 8px;">${iv.time || ''}</td>
-          <td style="border: 1px solid #000; font-weight: bold; font-size: 8.5px; padding-left: 4px;">${(iv.name || iv.component || '').toUpperCase()}</td>
+        <tr style="height: 16px; ${isStopped ? 'background: #fff1f2;' : ''}">
+          <td style="border: 1px solid #000; font-weight: bold; font-size: 8.5px; padding: 1px 4px;">
+            ${isStopped ? `<span style="color: #b91c1c; font-weight: 900;">[STOPPED]</span> ` : ''}
+            <span style="${isStopped ? 'text-decoration: line-through; color: #991b1b;' : ''}">${(iv.name || iv.component || '').toUpperCase()}</span>
+            ${sessionsText ? `<div style="font-size: 7px; color: #475569; font-weight: normal;">Sessions: ${sessionsText}</div>` : ''}
+            ${isStopped && iv.stoppedReason ? `<div style="font-size: 7px; color: #991b1b; font-weight: normal;">Reason: ${iv.stoppedReason}</div>` : ''}
+          </td>
           <td style="border: 1px solid #000; text-align: center; font-size: 8px;">${iv.totalVolume || ''}</td>
           <td style="border: 1px solid #000; text-align: center; font-size: 8px;">${iv.rateMlHr || ''}</td>
           <td style="border: 1px solid #000; font-size: 8px; padding-left: 4px;">${iv.additives || ''}</td>
+          <td style="border: 1px solid #000; text-align: center; font-size: 7.5px; color: #047857; font-weight: bold;">${givenDisplay}</td>
           <td style="border: 1px solid #000; font-size: 8px; text-align: center;">${iv.prescriberName || ''}</td>
           <td style="border: 1px solid #000; font-size: 7.5px; text-align: center;">${iv.prescriberSign || ''}</td>
           <td style="border: 1px solid #000; font-size: 8px; text-align: center;">${iv.orderReceivedBy || ''}</td>
-          <td style="border: 1px solid #000; text-align: center; font-size: 8px;">${iv.stopDateTime || ''}</td>
+          <td style="border: 1px solid #000; text-align: center; font-size: 7.5px;">${stopDisplay}</td>
         </tr>
       `);
     }
@@ -4113,16 +4130,15 @@ function generateDrugChartComplete3PageHtml(options: GeneratedPrintOptions): str
           <table style="width: 100%; border: 1.5px solid #000; border-collapse: collapse; font-size: 8px;">
             <thead>
               <tr style="background: #f8fafc; font-weight: bold; text-align: center;">
-                <th style="border: 1px solid #000; width: 65px; padding: 2px;">Date</th>
-                <th style="border: 1px solid #000; width: 45px; padding: 2px;">Time</th>
-                <th style="border: 1px solid #000; width: 150px; padding: 2px;">NAME OF THE COMPONENTS</th>
+                <th style="border: 1px solid #000; width: 175px; padding: 2px;">NAME OF THE COMPONENTS</th>
                 <th style="border: 1px solid #000; width: 65px; padding: 2px;">TOTAL VOLUME</th>
                 <th style="border: 1px solid #000; width: 45px; padding: 2px;">Ml/Hr</th>
                 <th style="border: 1px solid #000; width: 85px; padding: 2px;">Additives</th>
+                <th style="border: 1px solid #000; width: 75px; padding: 2px;">Given</th>
                 <th style="border: 1px solid #000; width: 85px; padding: 2px;">Prescriber Name</th>
-                <th style="border: 1px solid #000; width: 70px; padding: 2px;">Prescriber Sign</th>
+                <th style="border: 1px solid #000; width: 65px; padding: 2px;">Prescriber Sign</th>
                 <th style="border: 1px solid #000; width: 95px; padding: 2px;">Order Received by</th>
-                <th style="border: 1px solid #000; width: 80px; padding: 2px;">Stop Date & Time</th>
+                <th style="border: 1px solid #000; width: 95px; padding: 2px;">Stop Date & Time</th>
               </tr>
             </thead>
             <tbody>
